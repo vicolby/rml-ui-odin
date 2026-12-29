@@ -1,0 +1,13 @@
+<rml>
+<head>
+	<title>RmlUi from Odin</title>
+	<link type="text/rcss" href="demo.rcss"/>
+</head>
+<body>
+	<div id="panel">
+		<h1>Hello from Odin</h1>
+		<p id="status">Not clicked yet.</p>
+		<button id="button">Click me</button>
+	</div>
+</body>
+</rml>
