@@ -40,7 +40,17 @@ CXXFLAGS += -O2
 CPPFLAGS += -DNDEBUG
 endif
 
+# The source list below is read when make starts, so fetch the submodule first.
+ifeq ($(wildcard $(RMLUI_DIR)/Include/RmlUi/Core.h),)
+$(info Fetching the RmlUi submodule into $(RMLUI_DIR))
+$(shell git submodule update --init --depth 1 $(RMLUI_DIR) >&2)
+endif
+
 RMLUI_SOURCES := $(wildcard $(RMLUI_DIR)/Source/Core/*.cpp $(RMLUI_DIR)/Source/Core/Elements/*.cpp $(RMLUI_DIR)/Source/Core/Layout/*.cpp)
+
+ifeq ($(RMLUI_SOURCES),)
+$(error RmlUi sources not found in $(RMLUI_DIR); run: git submodule update --init $(RMLUI_DIR))
+endif
 
 ifeq ($(SANITIZE),1)
 CXXFLAGS += -fsanitize=address -fno-omit-frame-pointer
@@ -64,18 +74,12 @@ CONFIG := FREETYPE=$(FREETYPE) DEBUG=$(DEBUG) SANITIZE=$(SANITIZE) CXX=$(CXX) CX
 CONFIG_STAMP := $(BUILD_DIR)/config
 $(shell mkdir -p $(BUILD_DIR) && echo '$(CONFIG)' | cmp -s - $(CONFIG_STAMP) || echo '$(CONFIG)' > $(CONFIG_STAMP))
 
-.PHONY: all lib test example run-example check clean submodule
+.PHONY: all lib test example run-example check clean
 
 all: lib
 
 lib:
 	@$(MAKE) --no-print-directory -j$(JOBS) $(LIB)
-
-submodule:
-	@test -f $(RMLUI_DIR)/Include/RmlUi/Core.h || git submodule update --init --depth 1 $(RMLUI_DIR)
-
-$(RMLUI_DIR)/Include/RmlUi/Core.h:
-	git submodule update --init --depth 1 $(RMLUI_DIR)
 
 $(LIB): $(OBJECTS) $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
@@ -83,12 +87,12 @@ $(LIB): $(OBJECTS) $(CONFIG_STAMP)
 	@echo "ar $@"
 	@$(AR) rcs $@ $(OBJECTS)
 
-$(OBJ_DIR)/rmlui/%.o: $(RMLUI_DIR)/Source/%.cpp $(CONFIG_STAMP) | $(RMLUI_DIR)/Include/RmlUi/Core.h
+$(OBJ_DIR)/rmlui/%.o: $(RMLUI_DIR)/Source/%.cpp $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	@echo "c++ $<"
 	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(OBJ_DIR)/shim/%.o: shim/%.cpp $(CONFIG_STAMP) | $(RMLUI_DIR)/Include/RmlUi/Core.h
+$(OBJ_DIR)/shim/%.o: shim/%.cpp $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wextra -Werror -MMD -MP -c $< -o $@
 
