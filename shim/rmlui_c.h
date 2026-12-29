@@ -385,7 +385,9 @@ typedef struct rml_event_listener_callbacks {
 } rml_event_listener_callbacks;
 
 /* A listener remembers what it was added to through the functions below, so destroying it detaches it from every element
- * and context it is still attached to (calling on_detach for each). Elements that are destroyed detach it themselves. */
+ * and context it is still attached to (calling on_detach for each when destruction starts outside callbacks). Destruction
+ * from a callback stops further callbacks immediately, and native detachment finishes before the enclosing RmlUi call
+ * returns. Elements that are destroyed detach it themselves. */
 rml_event_listener* rml_event_listener_create(const rml_event_listener_callbacks* callbacks);
 void rml_event_listener_destroy(rml_event_listener* listener);
 
