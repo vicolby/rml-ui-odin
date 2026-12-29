@@ -464,7 +464,6 @@ private:
 class EventListenerAdapter;
 
 int listener_call_depth = 0;
-int listener_callback_depth = 0;
 std::vector<EventListenerAdapter*> deferred_listener_deletions;
 
 void DeleteDeferredListeners();
@@ -474,15 +473,6 @@ struct ListenerCallScope {
 	~ListenerCallScope()
 	{
 		--listener_call_depth;
-		DeleteDeferredListeners();
-	}
-};
-
-struct ListenerCallbackScope {
-	ListenerCallbackScope() { ++listener_callback_depth; }
-	~ListenerCallbackScope()
-	{
-		--listener_callback_depth;
 		DeleteDeferredListeners();
 	}
 };
@@ -509,7 +499,7 @@ public:
 		if (destroyed)
 			return;
 		destroyed = true;
-		if (listener_callback_depth > 0 || listener_call_depth > 1)
+		if (listener_call_depth > 1)
 		{
 			t = {};
 			deferred_listener_deletions.push_back(this);
@@ -546,19 +536,13 @@ public:
 	void ProcessEvent(Rml::Event& e) override
 	{
 		if (t.process_event)
-		{
-			ListenerCallbackScope scope;
 			t.process_event(t.user, reinterpret_cast<rml_event*>(&e));
-		}
 	}
 
 	void OnAttach(Rml::Element* element) override
 	{
 		if (t.on_attach)
-		{
-			ListenerCallbackScope scope;
 			t.on_attach(t.user, el(element));
-		}
 	}
 
 	void OnDetach(Rml::Element* element) override
@@ -578,10 +562,7 @@ private:
 	void NotifyDetach(Rml::Element* element)
 	{
 		if (t.on_detach)
-		{
-			ListenerCallbackScope scope;
 			t.on_detach(t.user, el(element));
-		}
 	}
 
 	struct Attachment {
@@ -598,7 +579,7 @@ private:
 
 void DeleteDeferredListeners()
 {
-	if (listener_call_depth > 0 || listener_callback_depth > 0 || deferred_listener_deletions.empty())
+	if (listener_call_depth > 0 || deferred_listener_deletions.empty())
 		return;
 	ListenerCallScope scope;
 	while (!deferred_listener_deletions.empty())
