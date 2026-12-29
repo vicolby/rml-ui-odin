@@ -107,7 +107,7 @@ Font_Engine_Interface :: struct {
 	get_font_face_handle:       proc(user_data: rawptr, family: string, style: Font_Style, weight: Font_Weight, size: int) -> Font_Face_Handle,
 	get_font_metrics:           proc(user_data: rawptr, face: Font_Face_Handle) -> Font_Metrics,
 	get_string_width:           proc(user_data: rawptr, face: Font_Face_Handle, text: string, shaping: Text_Shaping_Context, prior_character: rune) -> int,
-	// Append the meshes for text drawn with its baseline starting at position, and return its width.
+	// Append text meshes at the baseline position and return the width; colour includes text opacity, opacity is for font effects.
 	generate_string:            proc(user_data: rawptr, render_manager: ^Render_Manager, face: Font_Face_Handle, effects: Font_Effects_Handle, text: string, position: Vector2f, colour: Colourb, opacity: f32, shaping: Text_Shaping_Context, mesh_list: ^Mesh_List) -> int,
 	// Increase the version whenever generated geometry of the face would change.
 	get_version:                proc(user_data: rawptr, face: Font_Face_Handle) -> int,

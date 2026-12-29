@@ -91,17 +91,13 @@ box_font_generate_string :: proc(
 	text: string,
 	position: rml.Vector2f,
 	colour: rml.Colourb,
-	opacity: f32,
+	_: f32,
 	shaping: rml.Text_Shaping_Context,
 	mesh_list: ^rml.Mesh_List,
 ) -> int {
 	f := (^Box_Font)(user_data)
 	size := int(face)
 	step := f32(advance(size)) + shaping.letter_spacing
-	tint: rml.Colourb
-	for k in 0 ..< 4 {
-		tint[k] = u8(f32(colour[k]) * opacity)
-	}
 
 	vertices := make([dynamic]rml.Vertex, 0, 4 * len(text), f.allocator)
 	indices := make([dynamic]i32, 0, 6 * len(text), f.allocator)
@@ -115,10 +111,10 @@ box_font_generate_string :: proc(
 			y0, y1 := position.y - 0.7 * f32(size), position.y
 			base := i32(len(vertices))
 			append(&vertices,
-				rml.Vertex{{x0, y0}, tint, {0, 0}},
-				rml.Vertex{{x1, y0}, tint, {1, 0}},
-				rml.Vertex{{x1, y1}, tint, {1, 1}},
-				rml.Vertex{{x0, y1}, tint, {0, 1}},
+				rml.Vertex{{x0, y0}, colour, {0, 0}},
+				rml.Vertex{{x1, y0}, colour, {1, 0}},
+				rml.Vertex{{x1, y1}, colour, {1, 1}},
+				rml.Vertex{{x0, y1}, colour, {0, 1}},
 			)
 			append(&indices, base, base + 1, base + 2, base, base + 2, base + 3)
 		}

@@ -59,8 +59,9 @@ event_listener_init :: proc(listener: ^Event_Listener) {
 // still attached to (on_detach is called for each).
 event_listener_destroy :: proc(listener: ^Event_Listener) {
 	if listener.handle != nil {
-		rml_event_listener_destroy(listener.handle)
+		handle := listener.handle
 		listener.handle = nil
+		rml_event_listener_destroy(handle)
 	}
 }
 

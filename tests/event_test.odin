@@ -285,3 +285,130 @@ slice_contains :: proc(s: []string, value: string) -> bool {
 	}
 	return false
 }
+
+@(test)
+test_reentrant_listener_explicit_removal :: proc(t: ^testing.T) {
+	for from_context in ([2]bool{false, true}) {
+		for capture in ([2]bool{false, true}) {
+			f: Fixture
+			defer fixture_destroy(&f)
+			if !fixture_init(&f, t) {
+				return
+			}
+			document := fixture_load(&f, EVENT_DOCUMENT)
+			if document == nil {
+				return
+			}
+			detached := 0
+			listener := rml.Event_Listener {
+				user_data = &detached,
+				on_detach = proc(l: ^rml.Event_Listener, _: ^rml.Element) {
+					(^int)(l.user_data)^ += 1
+					rml.event_listener_destroy(l)
+				},
+			}
+			rml.event_listener_init(&listener)
+			defer rml.event_listener_destroy(&listener)
+			if from_context {
+				rml.context_add_event_listener(f.ctx, "click", &listener, capture)
+				rml.context_remove_event_listener(f.ctx, "click", &listener, capture)
+			} else {
+				inner := by_id(document, "inner")
+				rml.element_add_event_listener(inner, "click", &listener, capture)
+				rml.element_remove_event_listener(inner, "click", &listener, capture)
+			}
+			testing.expect_value(t, detached, 1)
+			testing.expect(t, listener.handle == nil)
+		}
+	}
+}
+
+@(test)
+test_reentrant_listener_bulk_detach :: proc(t: ^testing.T) {
+	for mode in 0 ..< 4 {
+		f: Fixture
+		defer fixture_destroy(&f)
+		if !fixture_init(&f, t) {
+			return
+		}
+		document := fixture_load(&f, EVENT_DOCUMENT)
+		if document == nil {
+			return
+		}
+		detached := 0
+		listener := rml.Event_Listener {
+			user_data = &detached,
+			on_detach = proc(l: ^rml.Event_Listener, _: ^rml.Element) {
+				(^int)(l.user_data)^ += 1
+				rml.event_listener_destroy(l)
+			},
+		}
+		rml.event_listener_init(&listener)
+		defer rml.event_listener_destroy(&listener)
+		inner := by_id(document, "inner")
+		for capture in ([2]bool{false, true}) {
+			rml.element_add_event_listener(inner, "click", &listener, capture)
+			rml.element_add_event_listener(inner, "mousedown", &listener, capture)
+		}
+		rml.element_add_event_listener(by_id(document, "field"), "click", &listener)
+		rml.context_add_event_listener(f.ctx, "click", &listener)
+		switch mode {
+		case 0:
+			rml.element_set_inner_rml(by_id(document, "outer"), "")
+		case 1:
+			rml.document_close(document)
+			rml.context_update(f.ctx)
+		case 2:
+			testing.expect(t, rml.remove_context("test"))
+			f.ctx = nil
+		case 3:
+			rml.event_listener_destroy(&listener)
+		}
+		testing.expect_value(t, detached, 6)
+		testing.expect(t, listener.handle == nil)
+	}
+}
+
+@(test)
+test_listener_teardown_destroys_other_target :: proc(t: ^testing.T) {
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture_init(&f, t) {
+		return
+	}
+	document := fixture_load(&f, EVENT_DOCUMENT)
+	if document == nil {
+		return
+	}
+	State :: struct {
+		parent:   ^rml.Element,
+		target:   ^rml.Element,
+		detached: int,
+	}
+	state := State {
+		parent = rml.document_as_element(document),
+		target = by_id(document, "outer"),
+	}
+	listener := rml.Event_Listener {
+		user_data = &state,
+		on_detach = proc(l: ^rml.Event_Listener, _: ^rml.Element) {
+			s := (^State)(l.user_data)
+			s.detached += 1
+			if s.target != nil {
+				target := s.target
+				s.target = nil
+				rml.element_remove_child(s.parent, target)
+			}
+			rml.event_listener_destroy(l)
+		},
+	}
+	rml.event_listener_init(&listener)
+	defer rml.event_listener_destroy(&listener)
+	rml.element_add_event_listener(by_id(document, "inner"), "click", &listener)
+	rml.element_add_event_listener(by_id(document, "inner"), "mousedown", &listener, true)
+	rml.element_add_event_listener(by_id(document, "field"), "click", &listener)
+	rml.event_listener_destroy(&listener)
+	testing.expect_value(t, state.detached, 3)
+	testing.expect(t, listener.handle == nil)
+	testing.expect(t, by_id(document, "inner") == nil)
+}

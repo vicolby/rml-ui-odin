@@ -129,3 +129,93 @@ test_render_resources_released_at_shutdown :: proc(t: ^testing.T) {
 	testing.expect(t, rml.initialise())
 	fixture_destroy(&f)
 }
+
+@(test)
+test_texture_release_regenerates_cached_text :: proc(t: ^testing.T) {
+	other: headless.Software_Renderer
+	testing.expect_value(t, headless.software_renderer_init(&other, WIDTH, HEIGHT), nil)
+	defer headless.software_renderer_destroy(&other)
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture_init(&f, t) {
+		return
+	}
+	State :: struct {
+		generated: int,
+	}
+	state: State
+	f.font.glyph_texture.user_data = &state
+	f.font.glyph_texture.generate = proc(user: rawptr, texture: ^rml.Callback_Texture) -> bool {
+		s := (^State)(user)
+		s.generated += 1
+		pixel := [4]u8{255, 255, 255, 255}
+		if s.generated > 2 {
+			pixel = {255, 0, 0, 255}
+		}
+		return rml.callback_texture_generate(texture, pixel[:], {1, 1})
+	}
+	other_ctx := rml.create_context("other", {WIDTH, HEIGHT}, &other.interface)
+	if !testing.expect(t, other_ctx != nil) {
+		return
+	}
+	defer rml.remove_context("other")
+	document := fixture_load(&f, RENDER_DOCUMENT)
+	if document == nil {
+		return
+	}
+	other_doc := rml.context_load_document_from_memory(other_ctx, RENDER_DOCUMENT)
+	if !testing.expect(t, other_doc != nil) {
+		return
+	}
+	rml.document_show(other_doc)
+	rml.context_update(other_ctx)
+	fixture_render(&f)
+	rml.context_render(other_ctx)
+	testing.expect_value(t, state.generated, 2)
+	baseline := rml.element_get_absolute_top(by_id(document, "text")) + 16
+	x, y := 155, int(baseline) - 3
+	for renderer in ([2]^headless.Software_Renderer{&f.renderer, &other}) {
+		testing.expect_value(t, headless.software_renderer_pixel(renderer, x, y), [4]u8{0, 0, 255, 255})
+		testing.expect_value(t, len(renderer.textures), 1)
+	}
+	for _ in 0 ..< 2 {
+		rml.texture_source_release_textures(&f.font.glyph_texture)
+	}
+	for renderer in ([2]^headless.Software_Renderer{&f.renderer, &other}) {
+		testing.expect_value(t, len(renderer.textures), 0)
+		headless.software_renderer_clear(renderer)
+	}
+	rml.context_render(f.ctx)
+	rml.context_render(other_ctx)
+	testing.expect_value(t, state.generated, 4)
+	for renderer in ([2]^headless.Software_Renderer{&f.renderer, &other}) {
+		testing.expect_value(t, headless.software_renderer_pixel(renderer, x, y), [4]u8{0, 0, 0, 255})
+		testing.expect_value(t, len(renderer.textures), 1)
+	}
+	rml.release_font_resources()
+	fixture_render(&f)
+	testing.expect_value(t, state.generated, 5)
+	testing.expect_value(t, headless.software_renderer_pixel(&f.renderer, x, y), [4]u8{0, 0, 0, 255})
+}
+
+@(test)
+test_text_opacity_applied_once :: proc(t: ^testing.T) {
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture_init(&f, t) {
+		return
+	}
+	document := fixture_load(&f, `<rml><head><style>
+		body { display: block; font-family: test; font-size: 20px; }
+		#text { display: block; position: absolute; left: 20px; top: 20px; color: white; opacity: 0.5; }
+	</style></head><body><div id="text">A</div></body></rml>`)
+	if document == nil {
+		return
+	}
+	fixture_render(&f)
+	baseline := rml.element_get_absolute_top(by_id(document, "text")) + 16
+	pixel := headless.software_renderer_pixel(&f.renderer, 25, int(baseline) - 3)
+	for channel in pixel {
+		testing.expectf(t, abs(int(channel) - 128) <= 1, "half opacity channel: got %d, want about 128", channel)
+	}
+}

@@ -399,7 +399,7 @@ public:
 		if (t.get_font_metrics)
 			t.get_font_metrics(t.user, handle, &m);
 		// RmlUi may hold the returned reference across calls, so each face keeps its own stable slot.
-		Rml::FontMetrics& slot = metrics[handle];
+		Rml::FontMetrics& slot = faces[handle].metrics;
 		slot = Rml::FontMetrics{m.size, m.ascent, m.descent, m.line_spacing, m.x_height, m.underline_position, m.underline_thickness,
 			m.has_ellipsis};
 		return slot;
@@ -426,7 +426,23 @@ public:
 			reinterpret_cast<rml_mesh_list*>(&mesh_list));
 	}
 
-	int GetVersion(Rml::FontFaceHandle handle) override { return t.get_version ? t.get_version(t.user, handle) : 0; }
+	int GetVersion(Rml::FontFaceHandle handle) override
+	{
+		const int version = t.get_version ? t.get_version(t.user, handle) : 0;
+		auto& face = faces[handle];
+		if (face.user_version != version)
+		{
+			face.user_version = version;
+			++face.geometry_version;
+		}
+		return static_cast<int>(face.geometry_version);
+	}
+
+	void InvalidateGeometry()
+	{
+		for (auto& face : faces)
+			++face.second.geometry_version;
+	}
 
 	void ReleaseFontResources() override
 	{
@@ -435,8 +451,14 @@ public:
 	}
 
 private:
+	struct FontFace {
+		Rml::FontMetrics metrics;
+		int user_version = 0;
+		unsigned int geometry_version = 0;
+	};
+
 	rml_font_engine_interface t;
-	std::unordered_map<Rml::FontFaceHandle, Rml::FontMetrics> metrics;
+	std::unordered_map<Rml::FontFaceHandle, FontFace> faces;
 };
 
 // Tracks where it is attached, so that destroying it detaches it from every element first.
@@ -446,11 +468,14 @@ public:
 
 	~EventListenerAdapter()
 	{
-		// Detaching calls OnDetach, which must not touch the list while it is being walked.
-		std::vector<Attachment> remaining = std::move(attachments);
-		attachments.clear();
-		for (const Attachment& a : remaining)
-			Remove(a.element, a.event, a.in_capture_phase);
+		while (!attachments.empty())
+		{
+			Attachment a = attachments.back();
+			if (Rml::Element* element = a.element.get())
+				Remove(element, a.event, a.in_capture_phase);
+			else
+				attachments.pop_back();
+		}
 	}
 
 	void Add(Rml::Element* element, const Rml::String& event, bool in_capture_phase)
@@ -458,7 +483,7 @@ public:
 		for (const Attachment& a : attachments)
 			if (a.element == element && a.event == event && a.in_capture_phase == in_capture_phase)
 				return;
-		attachments.push_back(Attachment{element, event, in_capture_phase});
+		attachments.push_back(Attachment{element->GetObserverPtr(), event, in_capture_phase});
 		element->AddEventListener(event, this, in_capture_phase);
 	}
 
@@ -469,12 +494,15 @@ public:
 			if (it->element == element && it->event == event && it->in_capture_phase == in_capture_phase)
 			{
 				attachments.erase(it);
-				break;
+				removing = true;
+				element->RemoveEventListener(event, this, in_capture_phase);
+				removing = false;
+				const auto callbacks = t;
+				if (callbacks.on_detach)
+					callbacks.on_detach(callbacks.user, el(element));
+				return;
 			}
 		}
-		removing = true;
-		element->RemoveEventListener(event, this, in_capture_phase);
-		removing = false;
 	}
 
 	void ProcessEvent(Rml::Event& e) override
@@ -491,21 +519,34 @@ public:
 
 	void OnDetach(Rml::Element* element) override
 	{
-		// Not a removal of ours: the element is being destroyed, so forget all of its attachments.
-		if (!removing)
+		if (removing)
+			return;
+
+		auto it = std::find_if(attachments.begin(), attachments.end(),
+			[element](const Attachment& a) { return a.element == element; });
+		if (it == attachments.end())
+			return;
+		const int count = it->pending_detaches + 1;
+		attachments.erase(it);
+		it = std::find_if(attachments.begin(), attachments.end(),
+			[element](const Attachment& a) { return a.element == element; });
+		if (it != attachments.end())
 		{
-			attachments.erase(std::remove_if(attachments.begin(), attachments.end(), [element](const Attachment& a) { return a.element == element; }),
-				attachments.end());
+			it->pending_detaches += count;
+			return;
 		}
-		if (t.on_detach)
-			t.on_detach(t.user, el(element));
+		const auto callbacks = t;
+		if (callbacks.on_detach)
+			for (int i = 0; i < count; ++i)
+				callbacks.on_detach(callbacks.user, el(element));
 	}
 
 private:
 	struct Attachment {
-		Rml::Element* element;
+		Rml::ObserverPtr<Rml::Element> element;
 		Rml::String event;
 		bool in_capture_phase;
+		int pending_detaches = 0;
 	};
 
 	rml_event_listener_callbacks t;
@@ -526,7 +567,12 @@ public:
 
 	Rml::Texture GetTexture(Rml::RenderManager& render_manager) const { return source.GetTexture(render_manager); }
 
-	void ReleaseTextures() { source = Rml::CallbackTextureSource(MakeFunction()); }
+	void ReleaseTextures()
+	{
+		if (auto* font_engine = dynamic_cast<FontEngineAdapter*>(Rml::GetFontEngineInterface()))
+			font_engine->InvalidateGeometry();
+		source = Rml::CallbackTextureSource(MakeFunction());
+	}
 
 private:
 	Rml::CallbackTextureFunction MakeFunction() const
