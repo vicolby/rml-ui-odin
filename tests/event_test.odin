@@ -364,7 +364,7 @@ test_reentrant_listener_bulk_detach :: proc(t: ^testing.T) {
 		case 3:
 			rml.event_listener_destroy(&listener)
 		}
-		testing.expect_value(t, detached, 6)
+		testing.expect_value(t, detached, 6 if mode == 3 else 1)
 		testing.expect(t, listener.handle == nil)
 	}
 }
@@ -411,4 +411,160 @@ test_listener_teardown_destroys_other_target :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.detached, 3)
 	testing.expect(t, listener.handle == nil)
 	testing.expect(t, by_id(document, "inner") == nil)
+}
+
+@(test)
+test_cross_listener_bulk_teardown :: proc(t: ^testing.T) {
+	for mode in 0 ..< 8 {
+		for capture in ([2]bool{false, true}) {
+			f: Fixture
+			defer fixture_destroy(&f)
+			if !fixture_init(&f, t) {
+				return
+			}
+			document := fixture_load(&f, EVENT_DOCUMENT)
+			if document == nil {
+				return
+			}
+			State :: struct {
+				victim:           ^rml.Event_Listener,
+				survivor:         ^rml.Element,
+				trigger_detaches: int,
+				victim_callbacks: int,
+			}
+			state: State
+			victim := rml.Event_Listener {
+				user_data = &state,
+				process_event = proc(l: ^rml.Event_Listener, _: ^rml.Event) {
+					(^State)(l.user_data).victim_callbacks += 1
+				},
+				on_detach = proc(l: ^rml.Event_Listener, _: ^rml.Element) {
+					(^State)(l.user_data).victim_callbacks += 1
+				},
+			}
+			state.victim = &victim
+			state.survivor = by_id(document, "field")
+			rml.register_event_type("odin-pending", interruptible = true, bubbles = false)
+			trigger := rml.Event_Listener {
+				user_data = &state,
+				on_detach = proc(l: ^rml.Event_Listener, _: ^rml.Element) {
+					s := (^State)(l.user_data)
+					s.trigger_detaches += 1
+					rml.event_listener_destroy(s.victim)
+					rml.element_dispatch_event(s.survivor, "odin-pending")
+				},
+			}
+			rml.event_listener_init(&trigger)
+			defer rml.event_listener_destroy(&trigger)
+			rml.event_listener_init(&victim)
+			defer rml.event_listener_destroy(&victim)
+			inner := by_id(document, "inner")
+			if mode == 5 {
+				inner = rml.document_create_element(document, "div")
+			}
+			rml.element_add_event_listener(inner, "click", &trigger, capture)
+			rml.element_add_event_listener(inner, "click", &victim, capture)
+			rml.element_add_event_listener(state.survivor, "odin-pending", &victim)
+			switch mode {
+			case 0:
+				rml.document_close(document)
+				rml.context_update(f.ctx)
+			case 1:
+				rml.context_unload_document(f.ctx, document)
+				rml.context_update(f.ctx)
+			case 2:
+				rml.context_unload_all_documents(f.ctx)
+				rml.context_update(f.ctx)
+			case 3:
+				rml.element_set_inner_rml(by_id(document, "outer"), "")
+			case 4:
+				testing.expect(t, rml.element_remove_child(by_id(document, "outer"), inner))
+			case 5:
+				rml.element_release(inner)
+			case 6:
+				testing.expect(t, rml.remove_context("test"))
+				f.ctx = nil
+			case 7:
+				rml.shutdown()
+				f.ctx = nil
+				rml.set_system_interface(&f.system)
+				rml.set_font_engine_interface(&f.font.interface)
+				testing.expect(t, rml.initialise())
+			}
+			testing.expect_value(t, state.trigger_detaches, 1)
+			testing.expect_value(t, state.victim_callbacks, 0)
+			testing.expect(t, victim.handle == nil)
+			if mode >= 3 && mode <= 5 {
+				rml.element_dispatch_event(state.survivor, "odin-pending")
+				testing.expect_value(t, state.victim_callbacks, 0)
+			}
+		}
+	}
+}
+
+@(test)
+test_cross_listener_dispatch_destruction :: proc(t: ^testing.T) {
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture_init(&f, t) {
+		return
+	}
+	document := fixture_load(&f, EVENT_DOCUMENT)
+	if document == nil {
+		return
+	}
+	callbacks := 0
+	victim := rml.Event_Listener {
+		user_data = &callbacks,
+		process_event = proc(l: ^rml.Event_Listener, _: ^rml.Event) {
+			(^int)(l.user_data)^ += 1
+		},
+		on_detach = proc(l: ^rml.Event_Listener, _: ^rml.Element) {
+			(^int)(l.user_data)^ += 1
+		},
+	}
+	trigger := rml.Event_Listener {
+		user_data = &victim,
+		process_event = proc(l: ^rml.Event_Listener, _: ^rml.Event) {
+			rml.event_listener_destroy((^rml.Event_Listener)(l.user_data))
+		},
+	}
+	rml.event_listener_init(&trigger)
+	defer rml.event_listener_destroy(&trigger)
+	rml.event_listener_init(&victim)
+	defer rml.event_listener_destroy(&victim)
+	inner := by_id(document, "inner")
+	rml.element_add_event_listener(inner, "click", &trigger)
+	rml.element_add_event_listener(inner, "click", &victim)
+	rml.element_click(inner)
+	testing.expect(t, victim.handle == nil)
+	testing.expect_value(t, callbacks, 0)
+}
+
+@(test)
+test_listener_destruction_during_attach :: proc(t: ^testing.T) {
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture_init(&f, t) {
+		return
+	}
+	document := fixture_load(&f, EVENT_DOCUMENT)
+	if document == nil {
+		return
+	}
+	detached := 0
+	listener := rml.Event_Listener {
+		user_data = &detached,
+		on_attach = proc(l: ^rml.Event_Listener, _: ^rml.Element) {
+			rml.event_listener_destroy(l)
+		},
+		on_detach = proc(l: ^rml.Event_Listener, _: ^rml.Element) {
+			(^int)(l.user_data)^ += 1
+		},
+	}
+	rml.event_listener_init(&listener)
+	defer rml.event_listener_destroy(&listener)
+	rml.element_add_event_listener(by_id(document, "inner"), "click", &listener)
+	testing.expect(t, listener.handle == nil)
+	testing.expect_value(t, detached, 0)
 }

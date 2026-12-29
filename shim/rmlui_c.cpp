@@ -461,6 +461,32 @@ private:
 	std::unordered_map<Rml::FontFaceHandle, FontFace> faces;
 };
 
+class EventListenerAdapter;
+
+int listener_call_depth = 0;
+int listener_callback_depth = 0;
+std::vector<EventListenerAdapter*> deferred_listener_deletions;
+
+void DeleteDeferredListeners();
+
+struct ListenerCallScope {
+	ListenerCallScope() { ++listener_call_depth; }
+	~ListenerCallScope()
+	{
+		--listener_call_depth;
+		DeleteDeferredListeners();
+	}
+};
+
+struct ListenerCallbackScope {
+	ListenerCallbackScope() { ++listener_callback_depth; }
+	~ListenerCallbackScope()
+	{
+		--listener_callback_depth;
+		DeleteDeferredListeners();
+	}
+};
+
 // Tracks where it is attached, so that destroying it detaches it from every element first.
 class EventListenerAdapter final : public Rml::EventListener {
 public:
@@ -476,6 +502,20 @@ public:
 			else
 				attachments.pop_back();
 		}
+	}
+
+	void Destroy()
+	{
+		if (destroyed)
+			return;
+		destroyed = true;
+		if (listener_callback_depth > 0 || listener_call_depth > 1)
+		{
+			t = {};
+			deferred_listener_deletions.push_back(this);
+		}
+		else
+			delete this;
 	}
 
 	void Add(Rml::Element* element, const Rml::String& event, bool in_capture_phase)
@@ -497,9 +537,7 @@ public:
 				removing = true;
 				element->RemoveEventListener(event, this, in_capture_phase);
 				removing = false;
-				const auto callbacks = t;
-				if (callbacks.on_detach)
-					callbacks.on_detach(callbacks.user, el(element));
+				NotifyDetach(element);
 				return;
 			}
 		}
@@ -508,13 +546,19 @@ public:
 	void ProcessEvent(Rml::Event& e) override
 	{
 		if (t.process_event)
+		{
+			ListenerCallbackScope scope;
 			t.process_event(t.user, reinterpret_cast<rml_event*>(&e));
+		}
 	}
 
 	void OnAttach(Rml::Element* element) override
 	{
 		if (t.on_attach)
+		{
+			ListenerCallbackScope scope;
 			t.on_attach(t.user, el(element));
+		}
 	}
 
 	void OnDetach(Rml::Element* element) override
@@ -526,33 +570,44 @@ public:
 			[element](const Attachment& a) { return a.element == element; });
 		if (it == attachments.end())
 			return;
-		const int count = it->pending_detaches + 1;
 		attachments.erase(it);
-		it = std::find_if(attachments.begin(), attachments.end(),
-			[element](const Attachment& a) { return a.element == element; });
-		if (it != attachments.end())
-		{
-			it->pending_detaches += count;
-			return;
-		}
-		const auto callbacks = t;
-		if (callbacks.on_detach)
-			for (int i = 0; i < count; ++i)
-				callbacks.on_detach(callbacks.user, el(element));
+		NotifyDetach(element);
 	}
 
 private:
+	void NotifyDetach(Rml::Element* element)
+	{
+		if (t.on_detach)
+		{
+			ListenerCallbackScope scope;
+			t.on_detach(t.user, el(element));
+		}
+	}
+
 	struct Attachment {
 		Rml::ObserverPtr<Rml::Element> element;
 		Rml::String event;
 		bool in_capture_phase;
-		int pending_detaches = 0;
 	};
 
 	rml_event_listener_callbacks t;
 	std::vector<Attachment> attachments;
 	bool removing = false;
+	bool destroyed = false;
 };
+
+void DeleteDeferredListeners()
+{
+	if (listener_call_depth > 0 || listener_callback_depth > 0 || deferred_listener_deletions.empty())
+		return;
+	ListenerCallScope scope;
+	while (!deferred_listener_deletions.empty())
+	{
+		EventListenerAdapter* listener = deferred_listener_deletions.back();
+		deferred_listener_deletions.pop_back();
+		delete listener;
+	}
+}
 
 EventListenerAdapter* listener_adapter(rml_event_listener* listener)
 {
@@ -622,6 +677,7 @@ extern "C" {
 
 void rml_set_system_interface(const rml_system_interface* iface)
 {
+	ListenerCallScope scope;
 	auto& a = adapters();
 	auto next = iface ? std::make_unique<SystemAdapter>(*iface) : nullptr;
 	Rml::SetSystemInterface(next.get());
@@ -630,6 +686,7 @@ void rml_set_system_interface(const rml_system_interface* iface)
 
 void rml_set_file_interface(const rml_file_interface* iface)
 {
+	ListenerCallScope scope;
 	auto& a = adapters();
 	auto next = iface ? std::make_unique<FileAdapter>(*iface) : nullptr;
 	Rml::SetFileInterface(next.get());
@@ -638,6 +695,7 @@ void rml_set_file_interface(const rml_file_interface* iface)
 
 void rml_set_font_engine_interface(const rml_font_engine_interface* iface)
 {
+	ListenerCallScope scope;
 	auto& a = adapters();
 	auto next = iface ? std::make_unique<FontEngineAdapter>(*iface) : nullptr;
 	Rml::SetFontEngineInterface(next.get());
@@ -646,16 +704,19 @@ void rml_set_font_engine_interface(const rml_font_engine_interface* iface)
 
 void rml_set_render_interface(const rml_render_interface* iface)
 {
+	ListenerCallScope scope;
 	Rml::SetRenderInterface(iface ? adapters().RenderFor(*iface) : nullptr);
 }
 
 bool rml_initialise(void)
 {
+	ListenerCallScope scope;
 	return Rml::Initialise();
 }
 
 void rml_shutdown(void)
 {
+	ListenerCallScope scope;
 	Rml::Shutdown();
 	auto& a = adapters();
 	a.system.reset();
@@ -666,11 +727,13 @@ void rml_shutdown(void)
 
 void rml_get_version(rml_string_sink sink, void* user)
 {
+	ListenerCallScope scope;
 	sink_string(sink, user, Rml::GetVersion());
 }
 
 bool rml_has_freetype_font_engine(void)
 {
+	ListenerCallScope scope;
 #ifdef RMLUI_FONT_ENGINE_FREETYPE
 	return true;
 #else
@@ -680,69 +743,82 @@ bool rml_has_freetype_font_engine(void)
 
 rml_context* rml_create_context(rml_string name, rml_vector2i dimensions, const rml_render_interface* render_iface)
 {
+	ListenerCallScope scope;
 	Rml::RenderInterface* render = render_iface ? adapters().RenderFor(*render_iface) : nullptr;
 	return reinterpret_cast<rml_context*>(Rml::CreateContext(str(name), vec(dimensions), render));
 }
 
 bool rml_remove_context(rml_string name)
 {
+	ListenerCallScope scope;
 	return Rml::RemoveContext(str(name));
 }
 
 rml_context* rml_get_context(rml_string name)
 {
+	ListenerCallScope scope;
 	return reinterpret_cast<rml_context*>(Rml::GetContext(str(name)));
 }
 
 rml_context* rml_get_context_by_index(int index)
 {
+	ListenerCallScope scope;
 	return reinterpret_cast<rml_context*>(Rml::GetContext(index));
 }
 
 int rml_get_num_contexts(void)
 {
+	ListenerCallScope scope;
 	return Rml::GetNumContexts();
 }
 
 bool rml_load_font_face(rml_string file_path, bool fallback_face, int weight, int face_index)
 {
+	ListenerCallScope scope;
 	return Rml::LoadFontFace(str(file_path), fallback_face, (Rml::Style::FontWeight)weight, face_index);
 }
 
 bool rml_load_font_face_family(rml_string file_path, rml_string family, int style, int weight, bool fallback_face, int face_index)
 {
+	ListenerCallScope scope;
 	return Rml::LoadFontFace(str(file_path), str(family), (Rml::Style::FontStyle)style, (Rml::Style::FontWeight)weight, fallback_face,
 		face_index);
 }
 
 bool rml_load_font_face_memory(rml_byte_span data, rml_string family, int style, int weight, bool fallback_face, int face_index)
 {
+	ListenerCallScope scope;
 	Rml::Span<const Rml::byte> bytes(data.data, (size_t)data.len);
 	return Rml::LoadFontFace(bytes, str(family), (Rml::Style::FontStyle)style, (Rml::Style::FontWeight)weight, fallback_face, face_index);
 }
 
 int rml_register_event_type(rml_string type, bool interruptible, bool bubbles, int default_action_phase)
 {
+	ListenerCallScope scope;
 	return (int)Rml::RegisterEventType(str(type), interruptible, bubbles, (Rml::DefaultActionPhase)default_action_phase);
 }
 
 void rml_release_textures(void)
 {
+	ListenerCallScope scope;
 	Rml::ReleaseTextures();
 }
 
 bool rml_release_texture(rml_string source)
 {
+	ListenerCallScope scope;
 	return Rml::ReleaseTexture(str(source));
 }
 
 void rml_release_compiled_geometry(void)
 {
+	ListenerCallScope scope;
 	Rml::ReleaseCompiledGeometry();
 }
 
 void rml_release_font_resources(void)
 {
+	ListenerCallScope scope;
 	Rml::ReleaseFontResources();
 }
 
@@ -750,198 +826,237 @@ void rml_release_font_resources(void)
 
 rml_string rml_context_get_name(rml_context* c)
 {
+	ListenerCallScope scope;
 	return view(ctx(c)->GetName());
 }
 
 void rml_context_set_dimensions(rml_context* c, rml_vector2i dimensions)
 {
+	ListenerCallScope scope;
 	ctx(c)->SetDimensions(vec(dimensions));
 }
 
 rml_vector2i rml_context_get_dimensions(rml_context* c)
 {
+	ListenerCallScope scope;
 	return vec(ctx(c)->GetDimensions());
 }
 
 void rml_context_set_density_independent_pixel_ratio(rml_context* c, float ratio)
 {
+	ListenerCallScope scope;
 	ctx(c)->SetDensityIndependentPixelRatio(ratio);
 }
 
 float rml_context_get_density_independent_pixel_ratio(rml_context* c)
 {
+	ListenerCallScope scope;
 	return ctx(c)->GetDensityIndependentPixelRatio();
 }
 
 bool rml_context_update(rml_context* c)
 {
+	ListenerCallScope scope;
 	return ctx(c)->Update();
 }
 
 bool rml_context_render(rml_context* c)
 {
+	ListenerCallScope scope;
 	return ctx(c)->Render();
 }
 
 rml_document* rml_context_create_document(rml_context* c, rml_string instancer_name)
 {
+	ListenerCallScope scope;
 	return doc(ctx(c)->CreateDocument(instancer_name.len > 0 ? str(instancer_name) : Rml::String("body")));
 }
 
 rml_document* rml_context_load_document(rml_context* c, rml_string document_path)
 {
+	ListenerCallScope scope;
 	return doc(ctx(c)->LoadDocument(str(document_path)));
 }
 
 rml_document* rml_context_load_document_from_memory(rml_context* c, rml_string document_rml, rml_string source_url)
 {
+	ListenerCallScope scope;
 	Rml::String url = source_url.len > 0 ? str(source_url) : Rml::String("[document from memory]");
 	return doc(ctx(c)->LoadDocumentFromMemory(str(document_rml), url));
 }
 
 void rml_context_unload_document(rml_context* c, rml_document* document)
 {
+	ListenerCallScope scope;
 	ctx(c)->UnloadDocument(doc(document));
 }
 
 void rml_context_unload_all_documents(rml_context* c)
 {
+	ListenerCallScope scope;
 	ctx(c)->UnloadAllDocuments();
 }
 
 void rml_context_enable_mouse_cursor(rml_context* c, bool enable)
 {
+	ListenerCallScope scope;
 	ctx(c)->EnableMouseCursor(enable);
 }
 
 void rml_context_activate_theme(rml_context* c, rml_string theme_name, bool activate)
 {
+	ListenerCallScope scope;
 	ctx(c)->ActivateTheme(str(theme_name), activate);
 }
 
 bool rml_context_is_theme_active(rml_context* c, rml_string theme_name)
 {
+	ListenerCallScope scope;
 	return ctx(c)->IsThemeActive(str(theme_name));
 }
 
 rml_document* rml_context_get_document(rml_context* c, rml_string id)
 {
+	ListenerCallScope scope;
 	return doc(ctx(c)->GetDocument(str(id)));
 }
 
 rml_document* rml_context_get_document_by_index(rml_context* c, int index)
 {
+	ListenerCallScope scope;
 	return doc(ctx(c)->GetDocument(index));
 }
 
 int rml_context_get_num_documents(rml_context* c)
 {
+	ListenerCallScope scope;
 	return ctx(c)->GetNumDocuments();
 }
 
 rml_element* rml_context_get_hover_element(rml_context* c)
 {
+	ListenerCallScope scope;
 	return el(ctx(c)->GetHoverElement());
 }
 
 rml_element* rml_context_get_focus_element(rml_context* c)
 {
+	ListenerCallScope scope;
 	return el(ctx(c)->GetFocusElement());
 }
 
 rml_element* rml_context_get_root_element(rml_context* c)
 {
+	ListenerCallScope scope;
 	return el(ctx(c)->GetRootElement());
 }
 
 rml_element* rml_context_get_element_at_point(rml_context* c, rml_vector2f point)
 {
+	ListenerCallScope scope;
 	return el(ctx(c)->GetElementAtPoint(vec(point)));
 }
 
 void rml_context_pull_document_to_front(rml_context* c, rml_document* document)
 {
+	ListenerCallScope scope;
 	ctx(c)->PullDocumentToFront(doc(document));
 }
 
 void rml_context_push_document_to_back(rml_context* c, rml_document* document)
 {
+	ListenerCallScope scope;
 	ctx(c)->PushDocumentToBack(doc(document));
 }
 
 void rml_context_unfocus_document(rml_context* c, rml_document* document)
 {
+	ListenerCallScope scope;
 	ctx(c)->UnfocusDocument(doc(document));
 }
 
 void rml_context_add_event_listener(rml_context* c, rml_string ev, rml_event_listener* listener, bool in_capture_phase)
 {
+	ListenerCallScope scope;
 	// Rml::Context::AddEventListener adds to the root element; do the same so the listener can track it.
 	listener_adapter(listener)->Add(ctx(c)->GetRootElement(), str(ev), in_capture_phase);
 }
 
 void rml_context_remove_event_listener(rml_context* c, rml_string ev, rml_event_listener* listener, bool in_capture_phase)
 {
+	ListenerCallScope scope;
 	listener_adapter(listener)->Remove(ctx(c)->GetRootElement(), str(ev), in_capture_phase);
 }
 
 bool rml_context_process_key_down(rml_context* c, int key_identifier, int key_modifier_state)
 {
+	ListenerCallScope scope;
 	return ctx(c)->ProcessKeyDown((Rml::Input::KeyIdentifier)key_identifier, key_modifier_state);
 }
 
 bool rml_context_process_key_up(rml_context* c, int key_identifier, int key_modifier_state)
 {
+	ListenerCallScope scope;
 	return ctx(c)->ProcessKeyUp((Rml::Input::KeyIdentifier)key_identifier, key_modifier_state);
 }
 
 bool rml_context_process_text_input_character(rml_context* c, uint32_t character)
 {
+	ListenerCallScope scope;
 	return ctx(c)->ProcessTextInput((Rml::Character)character);
 }
 
 bool rml_context_process_text_input(rml_context* c, rml_string text)
 {
+	ListenerCallScope scope;
 	return ctx(c)->ProcessTextInput(str(text));
 }
 
 bool rml_context_process_mouse_move(rml_context* c, int x, int y, int key_modifier_state)
 {
+	ListenerCallScope scope;
 	return ctx(c)->ProcessMouseMove(x, y, key_modifier_state);
 }
 
 bool rml_context_process_mouse_button_down(rml_context* c, int button_index, int key_modifier_state)
 {
+	ListenerCallScope scope;
 	return ctx(c)->ProcessMouseButtonDown(button_index, key_modifier_state);
 }
 
 bool rml_context_process_mouse_button_up(rml_context* c, int button_index, int key_modifier_state)
 {
+	ListenerCallScope scope;
 	return ctx(c)->ProcessMouseButtonUp(button_index, key_modifier_state);
 }
 
 bool rml_context_process_mouse_wheel(rml_context* c, rml_vector2f wheel_delta, int key_modifier_state)
 {
+	ListenerCallScope scope;
 	return ctx(c)->ProcessMouseWheel(vec(wheel_delta), key_modifier_state);
 }
 
 bool rml_context_process_mouse_leave(rml_context* c)
 {
+	ListenerCallScope scope;
 	return ctx(c)->ProcessMouseLeave();
 }
 
 bool rml_context_is_mouse_interacting(rml_context* c)
 {
+	ListenerCallScope scope;
 	return ctx(c)->IsMouseInteracting();
 }
 
 void rml_context_request_next_update(rml_context* c, double delay)
 {
+	ListenerCallScope scope;
 	ctx(c)->RequestNextUpdate(delay);
 }
 
 double rml_context_get_next_update_delay(rml_context* c)
 {
+	ListenerCallScope scope;
 	return ctx(c)->GetNextUpdateDelay();
 }
 
@@ -949,41 +1064,49 @@ double rml_context_get_next_update_delay(rml_context* c)
 
 void rml_element_set_class(rml_element* e, rml_string class_name, bool activate)
 {
+	ListenerCallScope scope;
 	el(e)->SetClass(str(class_name), activate);
 }
 
 bool rml_element_is_class_set(rml_element* e, rml_string class_name)
 {
+	ListenerCallScope scope;
 	return el(e)->IsClassSet(str(class_name));
 }
 
 void rml_element_set_class_names(rml_element* e, rml_string class_names)
 {
+	ListenerCallScope scope;
 	el(e)->SetClassNames(str(class_names));
 }
 
 void rml_element_get_class_names(rml_element* e, rml_string_sink sink, void* user)
 {
+	ListenerCallScope scope;
 	sink_string(sink, user, el(e)->GetClassNames());
 }
 
 void rml_element_get_address(rml_element* e, bool include_pseudo_classes, bool include_parents, rml_string_sink sink, void* user)
 {
+	ListenerCallScope scope;
 	sink_string(sink, user, el(e)->GetAddress(include_pseudo_classes, include_parents));
 }
 
 bool rml_element_set_property(rml_element* e, rml_string name, rml_string value)
 {
+	ListenerCallScope scope;
 	return el(e)->SetProperty(str(name), str(value));
 }
 
 void rml_element_remove_property(rml_element* e, rml_string name)
 {
+	ListenerCallScope scope;
 	el(e)->RemoveProperty(str(name));
 }
 
 bool rml_element_get_property(rml_element* e, rml_string name, rml_string_sink sink, void* user)
 {
+	ListenerCallScope scope;
 	const Rml::Property* property = el(e)->GetProperty(str(name));
 	if (!property)
 		return false;
@@ -993,6 +1116,7 @@ bool rml_element_get_property(rml_element* e, rml_string name, rml_string_sink s
 
 bool rml_element_get_local_property(rml_element* e, rml_string name, rml_string_sink sink, void* user)
 {
+	ListenerCallScope scope;
 	const Rml::Property* property = el(e)->GetLocalProperty(str(name));
 	if (!property)
 		return false;
@@ -1002,21 +1126,25 @@ bool rml_element_get_local_property(rml_element* e, rml_string name, rml_string_
 
 void rml_element_set_pseudo_class(rml_element* e, rml_string pseudo_class, bool activate)
 {
+	ListenerCallScope scope;
 	el(e)->SetPseudoClass(str(pseudo_class), activate);
 }
 
 bool rml_element_is_pseudo_class_set(rml_element* e, rml_string pseudo_class)
 {
+	ListenerCallScope scope;
 	return el(e)->IsPseudoClassSet(str(pseudo_class));
 }
 
 void rml_element_set_attribute(rml_element* e, rml_string name, rml_string value)
 {
+	ListenerCallScope scope;
 	el(e)->SetAttribute(str(name), str(value));
 }
 
 bool rml_element_get_attribute(rml_element* e, rml_string name, rml_string_sink sink, void* user)
 {
+	ListenerCallScope scope;
 	const Rml::Variant* value = el(e)->GetAttribute(str(name));
 	if (!value)
 		return false;
@@ -1026,266 +1154,319 @@ bool rml_element_get_attribute(rml_element* e, rml_string name, rml_string_sink 
 
 bool rml_element_has_attribute(rml_element* e, rml_string name)
 {
+	ListenerCallScope scope;
 	return el(e)->HasAttribute(str(name));
 }
 
 void rml_element_remove_attribute(rml_element* e, rml_string name)
 {
+	ListenerCallScope scope;
 	el(e)->RemoveAttribute(str(name));
 }
 
 int rml_element_get_num_attributes(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetNumAttributes();
 }
 
 rml_string rml_element_get_tag_name(rml_element* e)
 {
+	ListenerCallScope scope;
 	return view(el(e)->GetTagName());
 }
 
 rml_string rml_element_get_id(rml_element* e)
 {
+	ListenerCallScope scope;
 	return view(el(e)->GetId());
 }
 
 void rml_element_set_id(rml_element* e, rml_string id)
 {
+	ListenerCallScope scope;
 	el(e)->SetId(str(id));
 }
 
 bool rml_element_is_visible(rml_element* e, bool include_ancestors)
 {
+	ListenerCallScope scope;
 	return el(e)->IsVisible(include_ancestors);
 }
 
 float rml_element_get_z_index(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetZIndex();
 }
 
 rml_vector2f rml_element_get_absolute_offset(rml_element* e, int box_area)
 {
+	ListenerCallScope scope;
 	return vec(el(e)->GetAbsoluteOffset((Rml::BoxArea)box_area));
 }
 
 rml_vector2f rml_element_get_relative_offset(rml_element* e, int box_area)
 {
+	ListenerCallScope scope;
 	return vec(el(e)->GetRelativeOffset((Rml::BoxArea)box_area));
 }
 
 float rml_element_get_absolute_left(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetAbsoluteLeft();
 }
 
 float rml_element_get_absolute_top(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetAbsoluteTop();
 }
 
 float rml_element_get_client_left(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetClientLeft();
 }
 
 float rml_element_get_client_top(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetClientTop();
 }
 
 float rml_element_get_client_width(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetClientWidth();
 }
 
 float rml_element_get_client_height(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetClientHeight();
 }
 
 rml_element* rml_element_get_offset_parent(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(el(e)->GetOffsetParent());
 }
 
 float rml_element_get_offset_left(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetOffsetLeft();
 }
 
 float rml_element_get_offset_top(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetOffsetTop();
 }
 
 float rml_element_get_offset_width(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetOffsetWidth();
 }
 
 float rml_element_get_offset_height(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetOffsetHeight();
 }
 
 float rml_element_get_scroll_left(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetScrollLeft();
 }
 
 void rml_element_set_scroll_left(rml_element* e, float scroll_left)
 {
+	ListenerCallScope scope;
 	el(e)->SetScrollLeft(scroll_left);
 }
 
 float rml_element_get_scroll_top(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetScrollTop();
 }
 
 void rml_element_set_scroll_top(rml_element* e, float scroll_top)
 {
+	ListenerCallScope scope;
 	el(e)->SetScrollTop(scroll_top);
 }
 
 float rml_element_get_scroll_width(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetScrollWidth();
 }
 
 float rml_element_get_scroll_height(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->GetScrollHeight();
 }
 
 rml_context* rml_element_get_context(rml_element* e)
 {
+	ListenerCallScope scope;
 	return reinterpret_cast<rml_context*>(el(e)->GetContext());
 }
 
 rml_document* rml_element_get_owner_document(rml_element* e)
 {
+	ListenerCallScope scope;
 	return doc(el(e)->GetOwnerDocument());
 }
 
 rml_element* rml_element_get_parent_node(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(el(e)->GetParentNode());
 }
 
 rml_element* rml_element_closest(rml_element* e, rml_string selectors)
 {
+	ListenerCallScope scope;
 	return el(el(e)->Closest(str(selectors)));
 }
 
 rml_element* rml_element_get_next_sibling(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(el(e)->GetNextSibling());
 }
 
 rml_element* rml_element_get_previous_sibling(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(el(e)->GetPreviousSibling());
 }
 
 rml_element* rml_element_get_first_child(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(el(e)->GetFirstChild());
 }
 
 rml_element* rml_element_get_last_child(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(el(e)->GetLastChild());
 }
 
 rml_element* rml_element_get_child(rml_element* e, int index)
 {
+	ListenerCallScope scope;
 	return el(el(e)->GetChild(index));
 }
 
 int rml_element_get_num_children(rml_element* e, bool include_non_dom_elements)
 {
+	ListenerCallScope scope;
 	return el(e)->GetNumChildren(include_non_dom_elements);
 }
 
 bool rml_element_has_child_nodes(rml_element* e)
 {
+	ListenerCallScope scope;
 	return el(e)->HasChildNodes();
 }
 
 void rml_element_get_inner_rml(rml_element* e, rml_string_sink sink, void* user)
 {
+	ListenerCallScope scope;
 	sink_string(sink, user, el(e)->GetInnerRML());
 }
 
 void rml_element_set_inner_rml(rml_element* e, rml_string rml)
 {
+	ListenerCallScope scope;
 	el(e)->SetInnerRML(str(rml));
 }
 
 bool rml_element_focus(rml_element* e, bool focus_visible)
 {
+	ListenerCallScope scope;
 	return el(e)->Focus(focus_visible);
 }
 
 void rml_element_blur(rml_element* e)
 {
+	ListenerCallScope scope;
 	el(e)->Blur();
 }
 
 void rml_element_click(rml_element* e)
 {
+	ListenerCallScope scope;
 	el(e)->Click();
 }
 
 void rml_element_add_event_listener(rml_element* e, rml_string ev, rml_event_listener* listener, bool in_capture_phase)
 {
+	ListenerCallScope scope;
 	listener_adapter(listener)->Add(el(e), str(ev), in_capture_phase);
 }
 
 void rml_element_remove_event_listener(rml_element* e, rml_string ev, rml_event_listener* listener, bool in_capture_phase)
 {
+	ListenerCallScope scope;
 	listener_adapter(listener)->Remove(el(e), str(ev), in_capture_phase);
 }
 
 bool rml_element_dispatch_event(rml_element* e, rml_string type)
 {
+	ListenerCallScope scope;
 	return el(e)->DispatchEvent(str(type), Rml::Dictionary());
 }
 
 bool rml_element_dispatch_event_with_flags(rml_element* e, rml_string type, bool interruptible, bool bubbles)
 {
+	ListenerCallScope scope;
 	return el(e)->DispatchEvent(str(type), Rml::Dictionary(), interruptible, bubbles);
 }
 
 void rml_element_scroll_into_view(rml_element* e, bool align_with_top)
 {
+	ListenerCallScope scope;
 	el(e)->ScrollIntoView(align_with_top);
 }
 
 rml_element* rml_element_append_child(rml_element* e, rml_element* child, bool dom_element)
 {
+	ListenerCallScope scope;
 	return el(el(e)->AppendChild(Rml::ElementPtr(el(child)), dom_element));
 }
 
 rml_element* rml_element_insert_before(rml_element* e, rml_element* child, rml_element* adjacent_element)
 {
+	ListenerCallScope scope;
 	return el(el(e)->InsertBefore(Rml::ElementPtr(el(child)), el(adjacent_element)));
 }
 
 bool rml_element_remove_child(rml_element* e, rml_element* child)
 {
+	ListenerCallScope scope;
 	return (bool)el(e)->RemoveChild(el(child));
 }
 
 rml_element* rml_element_get_element_by_id(rml_element* e, rml_string id)
 {
+	ListenerCallScope scope;
 	return el(el(e)->GetElementById(str(id)));
 }
 
 void rml_element_get_elements_by_tag_name(rml_element* e, rml_string tag, rml_element_sink sink, void* user)
 {
+	ListenerCallScope scope;
 	Rml::ElementList elements;
 	el(e)->GetElementsByTagName(elements, str(tag));
 	sink_elements(sink, user, elements);
@@ -1293,6 +1474,7 @@ void rml_element_get_elements_by_tag_name(rml_element* e, rml_string tag, rml_el
 
 void rml_element_get_elements_by_class_name(rml_element* e, rml_string class_name, rml_element_sink sink, void* user)
 {
+	ListenerCallScope scope;
 	Rml::ElementList elements;
 	el(e)->GetElementsByClassName(elements, str(class_name));
 	sink_elements(sink, user, elements);
@@ -1300,11 +1482,13 @@ void rml_element_get_elements_by_class_name(rml_element* e, rml_string class_nam
 
 rml_element* rml_element_query_selector(rml_element* e, rml_string selector)
 {
+	ListenerCallScope scope;
 	return el(el(e)->QuerySelector(str(selector)));
 }
 
 void rml_element_query_selector_all(rml_element* e, rml_string selector, rml_element_sink sink, void* user)
 {
+	ListenerCallScope scope;
 	Rml::ElementList elements;
 	el(e)->QuerySelectorAll(elements, str(selector));
 	sink_elements(sink, user, elements);
@@ -1312,21 +1496,25 @@ void rml_element_query_selector_all(rml_element* e, rml_string selector, rml_ele
 
 bool rml_element_matches(rml_element* e, rml_string selector)
 {
+	ListenerCallScope scope;
 	return el(e)->Matches(str(selector));
 }
 
 bool rml_element_contains(rml_element* e, rml_element* other)
 {
+	ListenerCallScope scope;
 	return el(e)->Contains(el(other));
 }
 
 void rml_element_release(rml_element* e)
 {
+	ListenerCallScope scope;
 	Rml::ElementPtr owned(el(e));
 }
 
 rml_document* rml_element_as_document(rml_element* e)
 {
+	ListenerCallScope scope;
 	return doc(rmlui_dynamic_cast<Rml::ElementDocument*>(el(e)));
 }
 
@@ -1334,71 +1522,85 @@ rml_document* rml_element_as_document(rml_element* e)
 
 rml_element* rml_document_as_element(rml_document* d)
 {
+	ListenerCallScope scope;
 	return el(static_cast<Rml::Element*>(doc(d)));
 }
 
 rml_context* rml_document_get_context(rml_document* d)
 {
+	ListenerCallScope scope;
 	return reinterpret_cast<rml_context*>(doc(d)->GetContext());
 }
 
 void rml_document_set_title(rml_document* d, rml_string title)
 {
+	ListenerCallScope scope;
 	doc(d)->SetTitle(str(title));
 }
 
 rml_string rml_document_get_title(rml_document* d)
 {
+	ListenerCallScope scope;
 	return view(doc(d)->GetTitle());
 }
 
 rml_string rml_document_get_source_url(rml_document* d)
 {
+	ListenerCallScope scope;
 	return view(doc(d)->GetSourceURL());
 }
 
 void rml_document_reload_style_sheet(rml_document* d)
 {
+	ListenerCallScope scope;
 	doc(d)->ReloadStyleSheet();
 }
 
 void rml_document_pull_to_front(rml_document* d)
 {
+	ListenerCallScope scope;
 	doc(d)->PullToFront();
 }
 
 void rml_document_push_to_back(rml_document* d)
 {
+	ListenerCallScope scope;
 	doc(d)->PushToBack();
 }
 
 void rml_document_show(rml_document* d, int modal_flag, int focus_flag, int scroll_flag)
 {
+	ListenerCallScope scope;
 	doc(d)->Show((Rml::ModalFlag)modal_flag, (Rml::FocusFlag)focus_flag, (Rml::ScrollFlag)scroll_flag);
 }
 
 void rml_document_hide(rml_document* d)
 {
+	ListenerCallScope scope;
 	doc(d)->Hide();
 }
 
 void rml_document_close(rml_document* d)
 {
+	ListenerCallScope scope;
 	doc(d)->Close();
 }
 
 rml_element* rml_document_create_element(rml_document* d, rml_string name)
 {
+	ListenerCallScope scope;
 	return el(doc(d)->CreateElement(str(name)).release());
 }
 
 rml_element* rml_document_create_text_node(rml_document* d, rml_string text)
 {
+	ListenerCallScope scope;
 	return el(doc(d)->CreateTextNode(str(text)).release());
 }
 
 bool rml_document_is_modal(rml_document* d)
 {
+	ListenerCallScope scope;
 	return doc(d)->IsModal();
 }
 
@@ -1406,94 +1608,112 @@ bool rml_document_is_modal(rml_document* d)
 
 rml_event_listener* rml_event_listener_create(const rml_event_listener_callbacks* callbacks)
 {
+	ListenerCallScope scope;
 	return reinterpret_cast<rml_event_listener*>(new EventListenerAdapter(*callbacks));
 }
 
 void rml_event_listener_destroy(rml_event_listener* listener)
 {
-	delete listener_adapter(listener);
+	ListenerCallScope scope;
+	listener_adapter(listener)->Destroy();
 }
 
 rml_string rml_event_get_type(rml_event* e)
 {
+	ListenerCallScope scope;
 	return view(event(e)->GetType());
 }
 
 int rml_event_get_id(rml_event* e)
 {
+	ListenerCallScope scope;
 	return (int)event(e)->GetId();
 }
 
 int rml_event_get_phase(rml_event* e)
 {
+	ListenerCallScope scope;
 	return (int)event(e)->GetPhase();
 }
 
 rml_element* rml_event_get_current_element(rml_event* e)
 {
+	ListenerCallScope scope;
 	return el(event(e)->GetCurrentElement());
 }
 
 rml_element* rml_event_get_target_element(rml_event* e)
 {
+	ListenerCallScope scope;
 	return el(event(e)->GetTargetElement());
 }
 
 void rml_event_stop_propagation(rml_event* e)
 {
+	ListenerCallScope scope;
 	event(e)->StopPropagation();
 }
 
 void rml_event_stop_immediate_propagation(rml_event* e)
 {
+	ListenerCallScope scope;
 	event(e)->StopImmediatePropagation();
 }
 
 bool rml_event_is_interruptible(rml_event* e)
 {
+	ListenerCallScope scope;
 	return event(e)->IsInterruptible();
 }
 
 bool rml_event_is_propagating(rml_event* e)
 {
+	ListenerCallScope scope;
 	return event(e)->IsPropagating();
 }
 
 bool rml_event_is_immediate_propagating(rml_event* e)
 {
+	ListenerCallScope scope;
 	return event(e)->IsImmediatePropagating();
 }
 
 rml_vector2f rml_event_get_unprojected_mouse_screen_pos(rml_event* e)
 {
+	ListenerCallScope scope;
 	return vec(event(e)->GetUnprojectedMouseScreenPos());
 }
 
 bool rml_event_has_parameter(rml_event* e, rml_string key)
 {
+	ListenerCallScope scope;
 	return find(event(e)->GetParameters(), key) != nullptr;
 }
 
 int rml_event_get_parameter_int(rml_event* e, rml_string key, int default_value)
 {
+	ListenerCallScope scope;
 	const Rml::Variant* value = find(event(e)->GetParameters(), key);
 	return value ? value->Get<int>(default_value) : default_value;
 }
 
 float rml_event_get_parameter_float(rml_event* e, rml_string key, float default_value)
 {
+	ListenerCallScope scope;
 	const Rml::Variant* value = find(event(e)->GetParameters(), key);
 	return value ? value->Get<float>(default_value) : default_value;
 }
 
 bool rml_event_get_parameter_bool(rml_event* e, rml_string key, bool default_value)
 {
+	ListenerCallScope scope;
 	const Rml::Variant* value = find(event(e)->GetParameters(), key);
 	return value ? value->Get<bool>(default_value) : default_value;
 }
 
 bool rml_event_get_parameter_string(rml_event* e, rml_string key, rml_string_sink sink, void* user)
 {
+	ListenerCallScope scope;
 	const Rml::Variant* value = find(event(e)->GetParameters(), key);
 	if (!value)
 		return false;
@@ -1505,35 +1725,41 @@ bool rml_event_get_parameter_string(rml_event* e, rml_string key, rml_string_sin
 
 bool rml_dictionary_has(const rml_dictionary* d, rml_string key)
 {
+	ListenerCallScope scope;
 	return find(*dict(d), key) != nullptr;
 }
 
 int rml_dictionary_get_int(const rml_dictionary* d, rml_string key, int default_value)
 {
+	ListenerCallScope scope;
 	const Rml::Variant* value = find(*dict(d), key);
 	return value ? value->Get<int>(default_value) : default_value;
 }
 
 float rml_dictionary_get_float(const rml_dictionary* d, rml_string key, float default_value)
 {
+	ListenerCallScope scope;
 	const Rml::Variant* value = find(*dict(d), key);
 	return value ? value->Get<float>(default_value) : default_value;
 }
 
 bool rml_dictionary_get_bool(const rml_dictionary* d, rml_string key, bool default_value)
 {
+	ListenerCallScope scope;
 	const Rml::Variant* value = find(*dict(d), key);
 	return value ? value->Get<bool>(default_value) : default_value;
 }
 
 rml_vector2f rml_dictionary_get_vector2f(const rml_dictionary* d, rml_string key, rml_vector2f default_value)
 {
+	ListenerCallScope scope;
 	const Rml::Variant* value = find(*dict(d), key);
 	return value ? vec(value->Get<Rml::Vector2f>(vec(default_value))) : default_value;
 }
 
 rml_colourb rml_dictionary_get_colourb(const rml_dictionary* d, rml_string key, rml_colourb default_value)
 {
+	ListenerCallScope scope;
 	const Rml::Variant* value = find(*dict(d), key);
 	if (!value)
 		return default_value;
@@ -1544,6 +1770,7 @@ rml_colourb rml_dictionary_get_colourb(const rml_dictionary* d, rml_string key, 
 
 bool rml_dictionary_get_string(const rml_dictionary* d, rml_string key, rml_string_sink sink, void* user)
 {
+	ListenerCallScope scope;
 	const Rml::Variant* value = find(*dict(d), key);
 	if (!value)
 		return false;
@@ -1555,21 +1782,25 @@ bool rml_dictionary_get_string(const rml_dictionary* d, rml_string key, rml_stri
 
 rml_texture_source* rml_texture_source_create(rml_texture_callback callback, void* user)
 {
+	ListenerCallScope scope;
 	return reinterpret_cast<rml_texture_source*>(new TextureSourceAdapter(callback, user));
 }
 
 void rml_texture_source_release_textures(rml_texture_source* source)
 {
+	ListenerCallScope scope;
 	reinterpret_cast<TextureSourceAdapter*>(source)->ReleaseTextures();
 }
 
 void rml_texture_source_destroy(rml_texture_source* source)
 {
+	ListenerCallScope scope;
 	delete reinterpret_cast<TextureSourceAdapter*>(source);
 }
 
 bool rml_callback_texture_generate(rml_callback_texture* texture, rml_byte_span source, rml_vector2i dimensions)
 {
+	ListenerCallScope scope;
 	const auto* texture_interface = reinterpret_cast<const Rml::CallbackTextureInterface*>(texture);
 	return texture_interface->GenerateTexture(Rml::Span<const Rml::byte>(source.data, (size_t)source.len), vec(dimensions));
 }
@@ -1577,6 +1808,7 @@ bool rml_callback_texture_generate(rml_callback_texture* texture, rml_byte_span 
 void rml_mesh_list_add(rml_mesh_list* list, rml_render_manager* render_manager, rml_texture_source* texture, rml_vertex_span vertices,
 	rml_int_span indices)
 {
+	ListenerCallScope scope;
 	auto& meshes = *reinterpret_cast<Rml::TexturedMeshList*>(list);
 	Rml::TexturedMesh textured;
 	const auto* first_vertex = reinterpret_cast<const Rml::Vertex*>(vertices.data);

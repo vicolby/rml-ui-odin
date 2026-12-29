@@ -13,7 +13,8 @@ Receives events from the elements and contexts it is added to.
 
 A listener stays attached until it is removed or its element is destroyed; on_detach is
 called either way. event_listener_destroy detaches it from everything it is still attached
-to, so it is safe to call at any time.
+to. Destruction from a callback stops further callbacks immediately; native detachment
+finishes before the enclosing RmlUi call returns.
 */
 Event_Listener :: struct {
 	user_data:        rawptr,
@@ -56,7 +57,7 @@ event_listener_init :: proc(listener: ^Event_Listener) {
 }
 
 // Destroys the RmlUi side of a listener, first detaching it from every element and context it is
-// still attached to (on_detach is called for each).
+// still attached to (on_detach is called for each when destruction starts outside callbacks).
 event_listener_destroy :: proc(listener: ^Event_Listener) {
 	if listener.handle != nil {
 		handle := listener.handle
