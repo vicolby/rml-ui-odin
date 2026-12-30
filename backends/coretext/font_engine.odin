@@ -1,7 +1,8 @@
 #+build darwin
 
 // A Font_Engine_Interface backed by CoreText: it loads font files and data, resolves
-// faces by family, style and weight, and measures text. Drawing glyphs is the next slice.
+// faces by family, style and weight, measures text and draws it with a glyph atlas
+// (see glyph_atlas.odin).
 package coretext
 
 import "base:runtime"
@@ -46,12 +47,16 @@ and call font_engine_destroy after rml.shutdown. Calls are serial.
 
 Font data is turned into CTFontDescriptors without registering it with the system, so loaded
 fonts are private to the engine.
+
+Glyphs are drawn into atlas pages that RmlUi turns into textures through its Texture_Source,
+so the engine works with any render interface and does not depend on one.
 */
 Font_Engine :: struct {
 	using interface: rml.Font_Engine_Interface,
 	allocator:       runtime.Allocator,
 	faces:           [dynamic]Face,
 	sized:           [dynamic]Sized_Face,
+	atlas:           Glyph_Atlas,
 }
 
 // Prepares the font engine. Pass &engine.interface to rml.set_font_engine_interface.
@@ -60,10 +65,15 @@ font_engine_init :: proc(e: ^Font_Engine, allocator := context.allocator) {
 	e.allocator = allocator
 	e.faces = make([dynamic]Face, allocator)
 	e.sized = make([dynamic]Sized_Face, allocator)
+	atlas_init(e)
 	e.user_data = e
 	e.initialize = proc(_: rawptr) {}
+	// RmlUi destroys its render managers right after this returns, so the atlas textures are
+	// released now; the pages themselves are freed by font_engine_destroy.
 	e.shutdown = proc(user_data: rawptr) {
-		release_faces((^Font_Engine)(user_data))
+		e := (^Font_Engine)(user_data)
+		atlas_release_textures(e)
+		release_faces(e)
 	}
 	e.load_font_face_file = load_font_face_file
 	e.load_font_face_file_family = load_font_face_file_family
@@ -79,6 +89,7 @@ font_engine_init :: proc(e: ^Font_Engine, allocator := context.allocator) {
 // Releases every face and frees the engine. Call after rml.shutdown.
 font_engine_destroy :: proc(e: ^Font_Engine) {
 	release_faces(e)
+	atlas_destroy(e)
 	delete(e.faces)
 	delete(e.sized)
 	e^ = {}
@@ -330,25 +341,27 @@ get_string_width :: proc(user_data: rawptr, face: rml.Font_Face_Handle, text: st
 	return max(int(math.round(width)), 0)
 }
 
-// The typographic width of text in points, laid out as one line with font fallback.
+// The text itself when it is valid UTF-8, otherwise a copy in builder with every invalid
+// byte replaced by U+FFFD.
 @(private)
-line_width :: proc(e: ^Font_Engine, font: CT.FontRef, text: string, kerning: bool) -> f64 {
-	text := text
-	builder: strings.Builder
-	defer strings.builder_destroy(&builder)
-	if !utf8.valid_string(text) {
-		builder = strings.builder_make(e.allocator)
-		for r in text {
-			strings.write_rune(&builder, r)
-		}
-		text = strings.to_string(builder)
+valid_text :: proc(e: ^Font_Engine, text: string, builder: ^strings.Builder) -> string {
+	if utf8.valid_string(text) {
+		return text
 	}
-	if len(text) == 0 {
-		return 0
+	builder^ = strings.builder_make(e.allocator)
+	for r in text {
+		strings.write_rune(builder, r)
 	}
+	return strings.to_string(builder^)
+}
+
+// A CTLine of non-empty, valid UTF-8 text laid out in one line with font fallback, or nil.
+// The caller releases it.
+@(private)
+create_line :: proc(e: ^Font_Engine, font: CT.FontRef, text: string, kerning: bool) -> CT.LineRef {
 	string_ref := CF.StringCreateWithBytes(nil, raw_data(text), CF.Index(len(text)), UTF8, false)
 	if string_ref == nil {
-		return 0
+		return nil
 	}
 	defer CF.Release(CF.TypeRef(string_ref))
 
@@ -360,15 +373,28 @@ line_width :: proc(e: ^Font_Engine, font: CT.FontRef, text: string, kerning: boo
 	values := [2]rawptr{rawptr(font), rawptr(no_kern)}
 	attributes := CF.DictionaryCreate(nil, &keys[0], &values[0], 1 if kerning else 2, &CF.kTypeDictionaryKeyCallBacks, &CF.kTypeDictionaryValueCallBacks)
 	if attributes == nil {
-		return 0
+		return nil
 	}
 	defer CF.Release(CF.TypeRef(attributes))
 	attributed := CF.AttributedStringCreate(nil, string_ref, attributes)
 	if attributed == nil {
-		return 0
+		return nil
 	}
 	defer CF.Release(CF.TypeRef(attributed))
-	line := CT.LineCreateWithAttributedString(attributed)
+	return CT.LineCreateWithAttributedString(attributed)
+}
+
+// The typographic width of text in points, laid out as one line with font fallback.
+@(private)
+line_width :: proc(e: ^Font_Engine, font: CT.FontRef, text: string, kerning: bool) -> f64 {
+	builder: strings.Builder
+	defer strings.builder_destroy(&builder)
+	text := text
+	text = valid_text(e, text, &builder)
+	if len(text) == 0 {
+		return 0
+	}
+	line := create_line(e, font, text, kerning)
 	if line == nil {
 		return 0
 	}
@@ -377,8 +403,10 @@ line_width :: proc(e: ^Font_Engine, font: CT.FontRef, text: string, kerning: boo
 }
 
 /*
-Not implemented yet: glyph drawing, with a glyph atlas, is the next slice. This draws nothing
-and returns the measured width, so layout and text-width-dependent features keep working.
+Draws text with its baseline origin at position and returns the width, which is the width
+get_string_width reports. Glyphs come from the atlas (see font_engine_layout_string) and are
+added as one mesh per atlas page; colour tints them. With a nil mesh_list nothing is added.
+Empty text, spaces and glyphs nothing can draw add no geometry.
 */
 @(private)
 generate_string :: proc(
@@ -393,16 +421,28 @@ generate_string :: proc(
 	shaping: rml.Text_Shaping_Context,
 	mesh_list: ^rml.Mesh_List,
 ) -> int {
-	return get_string_width(user_data, face, text, shaping, 0)
+	e := (^Font_Engine)(user_data)
+	quads := make([dynamic]Glyph_Quad, e.allocator)
+	defer delete(quads)
+	width := font_engine_layout_string(e, face, text, position, shaping, &quads)
+	if mesh_list != nil && len(quads) > 0 {
+		add_meshes(e, render_manager, quads[:], colour, mesh_list)
+	}
+	return width
 }
 
-// Constant for now: generated geometry is empty, so it never changes.
+// Constant: a glyph never changes once drawn, and release_font_resources invalidates the
+// handles RmlUi caches geometry against.
 @(private)
 get_version :: proc(user_data: rawptr, face: rml.Font_Face_Handle) -> int {
 	return 0
 }
 
-// Nothing to release yet: glyph atlas textures arrive with glyph drawing. Faces and their
-// handles stay valid until shutdown.
+// Frees the glyph atlas: RmlUi has dirtied its text and asks for new geometry, which draws
+// the glyphs again. Faces and their handles stay valid until shutdown.
 @(private)
-release_font_resources :: proc(user_data: rawptr) {}
+release_font_resources :: proc(user_data: rawptr) {
+	e := (^Font_Engine)(user_data)
+	atlas_release_textures(e)
+	atlas_clear(e)
+}

@@ -261,15 +261,203 @@ test_coretext_metric_and_width_relations :: proc(t: ^testing.T) {
 	testing.expect(t, coretext_width(&f, face, "AV") <= coretext_width(&f, face, "A") + coretext_width(&f, face, "V"))
 }
 
+// Lays out text at the origin of a 100px face and returns the quads.
+coretext_quads :: proc(f: ^Coretext_Fixture, face: rml.Font_Face_Handle, text: string, shaping := rml.Text_Shaping_Context{}) -> (quads: [dynamic]coretext.Glyph_Quad, width: int) {
+	width = coretext.font_engine_layout_string(&f.engine, face, text, {0, 0}, shaping, &quads)
+	return
+}
+
+// The number of atlas pixels of the page with coverage, in [min, max) (page pixel coordinates).
+coretext_coverage :: proc(f: ^Coretext_Fixture, page: int, min, max: [2]int) -> int {
+	pixels := coretext.font_engine_atlas_pixels(&f.engine, page)
+	n := 0
+	for y in min.y ..< max.y {
+		for x in min.x ..< max.x {
+			if pixels[4 * (y * coretext.ATLAS_SIZE + x) + 3] != 0 {
+				n += 1
+			}
+		}
+	}
+	return n
+}
+
 @(test)
-test_coretext_generate_string_draws_nothing :: proc(t: ^testing.T) {
+test_coretext_draws_glyph_into_atlas :: proc(t: ^testing.T) {
 	f: Coretext_Fixture
 	coretext_fixture_init(&f)
 	defer coretext_fixture_destroy(&f)
 	face := coretext_test_face(t, &f)
-	// Glyph drawing is the next slice: the width comes back, no mesh is requested.
-	width := f.engine.generate_string(f.engine.user_data, nil, face, 0, "iiii", {0, 0}, {255, 255, 255, 255}, 1, {}, nil)
-	testing.expect_value(t, width, 100)
+	quads, width := coretext_quads(&f, face, "W")
+	defer delete(quads)
+	testing.expect_value(t, width, 90)
+	if !testing.expect_value(t, len(quads), 1) {
+		return
+	}
+	q := quads[0]
+	// W is a box 80 wide and 70 high, 5 right of its origin; the bitmap has 1px of padding
+	// around it, so the quad is [4, 86) x [-71, 1) around the baseline origin.
+	testing.expect_value(t, q.min, rml.Vector2f{4, -71})
+	testing.expect_value(t, q.max, rml.Vector2f{86, 1})
+
+	// The atlas pixels of the quad: padding is empty, the box is solid.
+	size := f32(coretext.ATLAS_SIZE)
+	origin := [2]int{int(q.uv_min.x * size + 0.5), int(q.uv_min.y * size + 0.5)}
+	testing.expect_value(t, origin, [2]int{0, 0})
+	pixels := coretext.font_engine_atlas_pixels(&f.engine, q.page)
+	at :: proc(pixels: []u8, x, y: int) -> [4]u8 {
+		i := 4 * (y * coretext.ATLAS_SIZE + x)
+		return {pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]}
+	}
+	testing.expect_value(t, at(pixels, origin.x, origin.y), [4]u8{})
+	testing.expect_value(t, at(pixels, origin.x + 41, origin.y + 36), [4]u8{255, 255, 255, 255})
+	testing.expect_value(t, coretext_coverage(&f, q.page, origin + {1, 1}, origin + {81, 71}), 80 * 70)
+	// Nothing is drawn outside the glyph's bitmap.
+	testing.expect_value(t, coretext_coverage(&f, q.page, {0, 0}, {coretext.ATLAS_SIZE, coretext.ATLAS_SIZE}), 80 * 70)
+}
+
+@(test)
+test_coretext_empty_and_space_draw_nothing :: proc(t: ^testing.T) {
+	f: Coretext_Fixture
+	coretext_fixture_init(&f)
+	defer coretext_fixture_destroy(&f)
+	face := coretext_test_face(t, &f)
+	for text in ([]string{"", " ", "   "}) {
+		quads, width := coretext_quads(&f, face, text)
+		defer delete(quads)
+		testing.expect_value(t, len(quads), 0)
+		testing.expect_value(t, width, coretext_width(&f, face, text))
+	}
+	// A space has no pixels: no atlas page holds coverage.
+	stats := coretext.font_engine_atlas_stats(&f.engine)
+	for page in 0 ..< stats.pages {
+		testing.expect_value(t, coretext_coverage(&f, page, {0, 0}, {coretext.ATLAS_SIZE, coretext.ATLAS_SIZE}), 0)
+	}
+	// generate_string takes the same path, and a nil mesh list is allowed for text without geometry.
+	e := &f.engine
+	testing.expect_value(t, e.generate_string(e.user_data, nil, face, 0, "", {0, 0}, {255, 255, 255, 255}, 1, {}, nil), 0)
+	testing.expect_value(t, e.generate_string(e.user_data, nil, face, 0, " ", {0, 0}, {255, 255, 255, 255}, 1, {}, nil), 25)
+	// An unknown handle draws nothing and measures nothing.
+	quads, width := coretext_quads(&f, 99, "W")
+	defer delete(quads)
+	testing.expect_value(t, len(quads) + width, 0)
+}
+
+@(test)
+test_coretext_repeated_strings_reuse_cached_glyphs :: proc(t: ^testing.T) {
+	f: Coretext_Fixture
+	coretext_fixture_init(&f)
+	defer coretext_fixture_destroy(&f)
+	face := coretext_test_face(t, &f)
+	first, _ := coretext_quads(&f, face, "WAW")
+	defer delete(first)
+	before := coretext.font_engine_atlas_stats(&f.engine)
+	testing.expect_value(t, before.glyphs, 2)
+	testing.expect_value(t, before.rasterized, 2)
+	testing.expect_value(t, before.pages, 1)
+	for _ in 0 ..< 3 {
+		again, _ := coretext_quads(&f, face, "WAW")
+		defer delete(again)
+		testing.expect_value(t, len(again), len(first))
+		for q, i in again {
+			testing.expect_value(t, q, first[i])
+		}
+	}
+	testing.expect_value(t, coretext.font_engine_atlas_stats(&f.engine), before)
+
+	// Another size is another glyph; many sizes of the glyph fill a page and open a second one.
+	for size in 101 ..< 140 {
+		bigger := f.engine.get_font_face_handle(f.engine.user_data, TEST_FAMILY, .Normal, .Normal, size)
+		quads, _ := coretext_quads(&f, bigger, "W")
+		delete(quads)
+	}
+	after := coretext.font_engine_atlas_stats(&f.engine)
+	testing.expect(t, after.pages > 1)
+	testing.expect_value(t, after.glyphs, 2 + 39)
+	// Cached glyphs keep their page when the atlas has grown.
+	again, _ := coretext_quads(&f, face, "WAW")
+	defer delete(again)
+	testing.expect_value(t, again[0], first[0])
+}
+
+@(test)
+test_coretext_quads_advance_by_measured_widths :: proc(t: ^testing.T) {
+	f: Coretext_Fixture
+	coretext_fixture_init(&f)
+	defer coretext_fixture_destroy(&f)
+	face := coretext_test_face(t, &f)
+	// W advances 90.
+	quads, width := coretext_quads(&f, face, "WW")
+	defer delete(quads)
+	testing.expect_value(t, width, 180)
+	if testing.expect_value(t, len(quads), 2) {
+		testing.expect_value(t, quads[1].min.x - quads[0].min.x, 90)
+		testing.expect_value(t, quads[1].min.y, quads[0].min.y)
+	}
+	// The quads of a string follow its measured prefixes.
+	prefix := coretext_width(&f, face, "W")
+	testing.expect_value(t, prefix, 90)
+
+	// A V after an A is kerned by -20 on top of the 70 advance.
+	kerned, kerned_width := coretext_quads(&f, face, "AV")
+	defer delete(kerned)
+	testing.expect_value(t, kerned_width, 120)
+	if testing.expect_value(t, len(kerned), 2) {
+		testing.expect_value(t, kerned[1].min.x - kerned[0].min.x, 50)
+	}
+	unkerned, unkerned_width := coretext_quads(&f, face, "AV", {font_kerning = .None})
+	defer delete(unkerned)
+	testing.expect_value(t, unkerned_width, 140)
+	if testing.expect_value(t, len(unkerned), 2) {
+		testing.expect_value(t, unkerned[1].min.x - unkerned[0].min.x, 70)
+	}
+
+	// Letter spacing follows every character, and the position is the baseline origin.
+	spaced := rml.Text_Shaping_Context {
+		letter_spacing = 5,
+	}
+	moved: [dynamic]coretext.Glyph_Quad
+	defer delete(moved)
+	moved_width := coretext.font_engine_layout_string(&f.engine, face, "WW", {10, 20}, spaced, &moved)
+	testing.expect_value(t, moved_width, 190)
+	if testing.expect_value(t, len(moved), 2) {
+		testing.expect_value(t, moved[1].min.x - moved[0].min.x, 95)
+		testing.expect_value(t, moved[0].min, rml.Vector2f{14, -51})
+	}
+	e := &f.engine
+	testing.expect_value(t, e.generate_string(e.user_data, nil, face, 0, "WW", {0, 0}, {255, 255, 255, 255}, 1, spaced, nil), 190)
+}
+
+@(test)
+test_coretext_odd_text_does_not_crash :: proc(t: ^testing.T) {
+	f: Coretext_Fixture
+	coretext_fixture_init(&f)
+	defer coretext_fixture_destroy(&f)
+	face := coretext_test_face(t, &f)
+	// The test font has U+00E9 and U+2026; the rest comes from the system fallback fonts or
+	// is .notdef. Whatever it is, drawn and measured widths agree.
+	texts := []string {
+		"\u00e9\u2026",
+		"日本語",
+		"😀",
+		"e\u0301",
+		"a\U0001F468\u200D\U0001F469\u200D\U0001F467b",
+		"\xff\xfeW\xc3",
+		"\u0000W",
+		"\u202Eabc",
+	}
+	for text in texts {
+		quads, width := coretext_quads(&f, face, text, {letter_spacing = 1})
+		defer delete(quads)
+		testing.expect_value(t, width, coretext_width(&f, face, text, 0, {letter_spacing = 1}))
+		for q in quads {
+			testing.expect(t, q.max.x > q.min.x && q.max.y > q.min.y)
+			testing.expect(t, q.page >= 0 && q.page < coretext.font_engine_atlas_stats(&f.engine).pages)
+		}
+	}
+	// A glyph the test font has draws from the test font.
+	quads, _ := coretext_quads(&f, face, "\u00e9")
+	defer delete(quads)
+	testing.expect_value(t, len(quads), 1)
 }
 
 CORETEXT_LAYOUT_DOCUMENT :: `<rml><head><style>
@@ -314,4 +502,159 @@ test_coretext_layout_through_rmlui :: proc(t: ^testing.T) {
 	metrics_width := f32(engine.get_string_width(engine.user_data, engine.get_font_face_handle(engine.user_data, "RmlTest Sans", .Normal, .Normal, 40), "WiWi", {}, 0))
 	testing.expect_value(t, rml.element_get_offset_width(box), metrics_width)
 	testing.expect(t, rml.element_get_offset_height(box) > 0)
+}
+
+// A render interface that records what RmlUi sends it: textures generated, geometry and draws.
+Capture_Renderer :: struct {
+	using interface:    rml.Render_Interface,
+	textures:           map[rml.Texture_Handle][]u8,
+	texture_sizes:      map[rml.Texture_Handle]rml.Vector2i,
+	geometries:         map[rml.Compiled_Geometry_Handle][]rml.Vertex,
+	released_textures:  int,
+	generated_textures: int,
+	drawn:              [dynamic]Capture_Draw,
+	next:               uintptr,
+}
+
+Capture_Draw :: struct {
+	geometry: rml.Compiled_Geometry_Handle,
+	texture:  rml.Texture_Handle,
+}
+
+capture_renderer_init :: proc(r: ^Capture_Renderer) {
+	r^ = {}
+	r.user_data = r
+	r.compile_geometry = proc(user_data: rawptr, vertices: []rml.Vertex, indices: []i32) -> rml.Compiled_Geometry_Handle {
+		r := (^Capture_Renderer)(user_data)
+		r.next += 1
+		handle := rml.Compiled_Geometry_Handle(r.next)
+		r.geometries[handle] = slice_clone(vertices)
+		return handle
+	}
+	r.render_geometry = proc(user_data: rawptr, geometry: rml.Compiled_Geometry_Handle, _: rml.Vector2f, texture: rml.Texture_Handle) {
+		r := (^Capture_Renderer)(user_data)
+		append(&r.drawn, Capture_Draw{geometry, texture})
+	}
+	r.release_geometry = proc(user_data: rawptr, geometry: rml.Compiled_Geometry_Handle) {
+		r := (^Capture_Renderer)(user_data)
+		delete(r.geometries[geometry])
+		delete_key(&r.geometries, geometry)
+	}
+	r.load_texture = proc(_: rawptr, _: string) -> (rml.Texture_Handle, rml.Vector2i) {
+		return 0, {}
+	}
+	r.generate_texture = proc(user_data: rawptr, source: []u8, dimensions: rml.Vector2i) -> rml.Texture_Handle {
+		r := (^Capture_Renderer)(user_data)
+		r.next += 1
+		handle := rml.Texture_Handle(r.next)
+		r.textures[handle] = slice_clone(source)
+		r.texture_sizes[handle] = dimensions
+		r.generated_textures += 1
+		return handle
+	}
+	r.release_texture = proc(user_data: rawptr, texture: rml.Texture_Handle) {
+		r := (^Capture_Renderer)(user_data)
+		delete(r.textures[texture])
+		delete_key(&r.textures, texture)
+		r.released_textures += 1
+	}
+	r.enable_scissor_region = proc(_: rawptr, _: bool) {}
+	r.set_scissor_region = proc(_: rawptr, _: rml.Rectanglei) {}
+}
+
+capture_renderer_destroy :: proc(r: ^Capture_Renderer) {
+	for _, v in r.textures {
+		delete(v)
+	}
+	for _, v in r.geometries {
+		delete(v)
+	}
+	delete(r.textures)
+	delete(r.texture_sizes)
+	delete(r.geometries)
+	delete(r.drawn)
+}
+
+slice_clone :: proc(s: []$T) -> []T {
+	c := make([]T, len(s))
+	copy(c, s)
+	return c
+}
+
+CORETEXT_TEXT_DOCUMENT :: `<rml><head><style>
+	body { display: block; width: 100%; height: 100%; font-family: "RmlTest Sans"; font-size: 40px; color: #ff8000; }
+	#text { display: block; position: absolute; left: 20px; top: 30px; }
+</style></head><body><div id="text">WAW W</div></body></rml>`
+
+@(test)
+test_coretext_text_geometry_through_rmlui :: proc(t: ^testing.T) {
+	// The engine and the renderer outlive rml.shutdown, so they are destroyed last.
+	engine: coretext.Font_Engine
+	coretext.font_engine_init(&engine)
+	defer coretext.font_engine_destroy(&engine)
+	renderer: Capture_Renderer
+	capture_renderer_init(&renderer)
+	defer capture_renderer_destroy(&renderer)
+	system := rml.System_Interface{}
+	rml.set_system_interface(&system)
+	rml.set_font_engine_interface(&engine.interface)
+	if !testing.expect(t, rml.initialise()) {
+		return
+	}
+	defer rml.shutdown()
+	ctx := rml.create_context("test", {WIDTH, HEIGHT}, &renderer.interface)
+	if !testing.expect(t, ctx != nil) || !testing.expect(t, rml.load_font_face(TEST_FONT)) {
+		return
+	}
+	document := rml.context_load_document_from_memory(ctx, CORETEXT_TEXT_DOCUMENT)
+	if !testing.expect(t, document != nil) {
+		return
+	}
+	rml.document_show(document)
+	rml.context_update(ctx)
+	rml.context_render(ctx)
+
+	// The text laid out at its measured width: W 36 + A 28 + W 36 + space 10 + W 36.
+	text := by_id(document, "text")
+	testing.expect_value(t, rml.element_get_offset_width(text), f32(146))
+
+	// RmlUi asked the render interface for the atlas texture and drew glyph geometry with it.
+	testing.expect_value(t, renderer.generated_textures, 1)
+	textured := 0
+	for draw in renderer.drawn {
+		if draw.texture == 0 {
+			continue
+		}
+		textured += 1
+		size := renderer.texture_sizes[draw.texture]
+		testing.expect_value(t, size, rml.Vector2i{coretext.ATLAS_SIZE, coretext.ATLAS_SIZE})
+		coverage := 0
+		for i := 3; i < len(renderer.textures[draw.texture]); i += 4 {
+			coverage += int(renderer.textures[draw.texture][i] != 0)
+		}
+		testing.expect(t, coverage > 0, "the atlas texture has glyph pixels")
+
+		// Four glyphs, each a quad tinted by the text colour, sampling inside the atlas.
+		vertices := renderer.geometries[draw.geometry]
+		testing.expect_value(t, len(vertices), 16)
+		for v in vertices {
+			testing.expect_value(t, v.colour, [4]u8{255, 128, 0, 255})
+			testing.expect(t, v.tex_coord.x >= 0 && v.tex_coord.x <= 1 && v.tex_coord.y >= 0 && v.tex_coord.y <= 1)
+		}
+		// Positions are relative to the element, which render_geometry translates. At 40px W's
+		// box is 2 pixels in, and its bitmap starts one pixel earlier.
+		testing.expect_value(t, vertices[0].position.x, 1)
+	}
+	testing.expect_value(t, textured, 1)
+
+	// Releasing font resources frees the atlas texture; the next frame draws the glyphs again.
+	rml.release_font_resources()
+	testing.expect_value(t, renderer.released_textures, 1)
+	testing.expect_value(t, coretext.font_engine_atlas_stats(&engine).pages, 0)
+	clear(&renderer.drawn)
+	rml.context_update(ctx)
+	rml.context_render(ctx)
+	testing.expect_value(t, coretext.font_engine_atlas_stats(&engine).pages, 1)
+	testing.expect_value(t, renderer.generated_textures, 2)
+	testing.expect(t, len(renderer.drawn) > 0)
 }
