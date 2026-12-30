@@ -209,6 +209,7 @@ void rml_shutdown(void);
 void rml_get_version(rml_string_sink sink, void* user);
 /* Whether the RmlUi build includes the FreeType font engine. */
 bool rml_has_freetype_font_engine(void);
+void rml_log_message(int type, rml_string message);
 
 /* render_iface may be NULL to use the one from rml_set_render_interface(). */
 rml_context* rml_create_context(rml_string name, rml_vector2i dimensions, const rml_render_interface* render_iface);

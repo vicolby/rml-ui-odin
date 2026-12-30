@@ -2,6 +2,7 @@
 
 package coretext
 
+import "core:fmt"
 import "core:math"
 import "core:strings"
 
@@ -234,7 +235,10 @@ rasterize_glyph :: proc(e: ^Font_Engine, f: Raster_Font, glyph: CG.Glyph) -> Gly
 	x1 := int(math.ceil(bounds.origin.x + bounds.size.width)) + GLYPH_PADDING
 	y1 := int(math.ceil(bounds.origin.y + bounds.size.height)) + GLYPH_PADDING
 	size := [2]int{x1 - x0, y1 - y0}
+	// Bitmaps exceeding 512 pixels in either dimension, including padding, are unsupported.
 	if size.x > ATLAS_SIZE || size.y > ATLAS_SIZE {
+		buffer: [256]u8
+		rml.log_message(.Warning, fmt.bprintf(buffer[:], "CoreText glyph %v at %vpx: bitmap %vx%v exceeds the %vx%v limit including padding; glyph not drawn", glyph, CT.FontGetSize(f.font), size.x, size.y, ATLAS_SIZE, ATLAS_SIZE))
 		return blank
 	}
 

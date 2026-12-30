@@ -37,6 +37,7 @@ foreign lib {
 
 	// Whether the library was built with RmlUi's FreeType font engine.
 	has_freetype_font_engine :: proc() -> bool ---
+	log_message :: proc(type: Log_Type, message: string) ---
 
 	get_context :: proc(name: string) -> ^Context ---
 	get_context_by_index :: proc(index: c.int) -> ^Context ---

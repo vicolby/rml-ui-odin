@@ -317,6 +317,69 @@ test_coretext_draws_glyph_into_atlas :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_coretext_glyph_bitmap_size_limit :: proc(t: ^testing.T) {
+	font: Coretext_Fixture
+	coretext_fixture_init(&font)
+	defer coretext.font_engine_destroy(&font.engine)
+	e := &font.engine
+	rml.set_font_engine_interface(&e.interface)
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture_init(&f, t, use_box_font = false) {
+		return
+	}
+	if !testing.expect(t, rml.load_font_face(TEST_FONT)) {
+		return
+	}
+	oversized := []struct {
+		text:        string,
+		size, width: int,
+	} {
+		{"W", 640, 576},
+		{"A", 800, 560},
+		{"W", 700, 630},
+	}
+	for c, i in oversized {
+		face := e.get_font_face_handle(e.user_data, TEST_FAMILY, .Normal, .Normal, c.size)
+		if !testing.expect(t, face != 0) {
+			return
+		}
+		for _ in 0 ..< 3 {
+			quads, width := coretext_quads(&font, face, c.text)
+			defer delete(quads)
+			testing.expect_value(t, len(quads), 0)
+			testing.expect_value(t, width, c.width)
+			testing.expect_value(t, coretext_width(&font, face, c.text), c.width)
+			testing.expect_value(t, e.generate_string(e.user_data, nil, face, 0, c.text, {}, {255, 255, 255, 255}, 1, {}, nil), c.width)
+			testing.expect_value(t, fixture_count_logs(&f, .Warning, "CoreText glyph"), i + 1)
+		}
+	}
+	testing.expect_value(t, coretext.font_engine_atlas_stats(e).pages, 0)
+	testing.expect_value(t, fixture_count_logs(&f, .Warning, "512x512 limit including padding"), len(oversized))
+
+	supported := []struct {
+		text:        string,
+		size, width: int,
+		bitmap:      rml.Vector2f,
+	} {
+		{"W", 635, 572, {511, 447}},
+		{"A", 727, 509, {439, 511}},
+	}
+	for c in supported {
+		face := e.get_font_face_handle(e.user_data, TEST_FAMILY, .Normal, .Normal, c.size)
+		quads, width := coretext_quads(&font, face, c.text)
+		defer delete(quads)
+		testing.expect_value(t, width, c.width)
+		if !testing.expect_value(t, len(quads), 1) {
+			continue
+		}
+		testing.expect_value(t, quads[0].max - quads[0].min, c.bitmap)
+		testing.expect(t, coretext_coverage(&font, quads[0].page, {0, 0}, {coretext.ATLAS_SIZE, coretext.ATLAS_SIZE}) > 0)
+	}
+	testing.expect_value(t, fixture_count_logs(&f, .Warning, "CoreText glyph"), len(oversized))
+}
+
+@(test)
 test_coretext_empty_and_space_draw_nothing :: proc(t: ^testing.T) {
 	f: Coretext_Fixture
 	coretext_fixture_init(&f)

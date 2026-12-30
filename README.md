@@ -23,6 +23,11 @@ Odin bindings for [RmlUi](https://github.com/mikke89/RmlUi), the C++ HTML/CSS us
 | `tests/fonts/` | `RmlTestSans-Regular.ttf`, a 1.4 KB font generated for the CoreText tests (CC0, public domain): boxy glyphs with exact metrics, advances and one kerning pair. |
 | `vendor/RmlUi/` | RmlUi 6.3 (git submodule). |
 
+The CoreText engine supports glyph bitmaps up to 512 pixels in both width and height,
+including antialiasing padding. Larger glyphs are unsupported: they produce no geometry,
+retain their measured advance for layout, and emit a warning through RmlUi's system log
+once per cached glyph, face and size. Releasing font resources clears that cache.
+
 ## Building
 
 Requirements: Odin (tested with `dev-2026-11a`), a C++17 compiler, GNU or BSD `make`, and git.

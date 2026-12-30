@@ -5,6 +5,7 @@
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/CallbackTexture.h>
 #include <RmlUi/Core/FontEngineInterface.h>
+#include <RmlUi/Core/Log.h>
 #include <RmlUi/Core/Mesh.h>
 #include <RmlUi/Core/RenderManager.h>
 #include <RmlUi/Core/TextShapingContext.h>
@@ -720,6 +721,12 @@ bool rml_has_freetype_font_engine(void)
 #else
 	return false;
 #endif
+}
+
+void rml_log_message(int type, rml_string message)
+{
+	ListenerCallScope scope;
+	Rml::Log::Message(static_cast<Rml::Log::Type>(type), "%s", str(message).c_str());
 }
 
 rml_context* rml_create_context(rml_string name, rml_vector2i dimensions, const rml_render_interface* render_iface)
