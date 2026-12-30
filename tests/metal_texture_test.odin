@@ -371,6 +371,8 @@ test_metal_load_texture_failures_return_zero :: proc(t: ^testing.T) {
 		{"png signature only", good[:8]},
 		{"truncated png", good[:len(good) / 2]},
 		{"corrupt png", corrupt_copy(good)},
+		{"invalid compressed data", transmute([]u8)string(#load("texture_invalid_idat_fixture.png"))},
+		{"IDAT before IHDR", transmute([]u8)string(#load("texture_invalid_order_fixture.png"))},
 	}
 	for c, i in cases {
 		path := join_temp(dir, i)
@@ -389,6 +391,46 @@ test_metal_load_texture_failures_return_zero :: proc(t: ^testing.T) {
 	handle, size = r.load_texture(r.user_data, "")
 	testing.expect(t, handle == 0 && size == {}, "empty path")
 	testing.expect_value(t, metal.renderer_live_textures(&r), 0)
+}
+
+@(test)
+test_metal_load_texture_png16_alpha :: proc(t: ^testing.T) {
+	target: metal.Target
+	r: metal.Renderer
+	if !metal_setup(t, &target, &r, 3, 1) {
+		return
+	}
+	defer metal_teardown(&target, &r)
+	cases := [?]struct {
+		path: string,
+		want: [3][4]u8,
+	} {
+		{#directory + "texture_gray16_fixture.png", {{0, 0, 0, 0}, {52, 52, 52, 255}, {18, 18, 18, 255}}},
+		{#directory + "texture_rgb16_fixture.png", {{0, 0, 0, 0}, {52, 120, 188, 255}, {18, 86, 154, 255}}},
+		{#directory + "texture_gray_alpha16_fixture.png", {{64, 64, 64, 128}, {0, 0, 0, 0}, {18, 18, 18, 255}}},
+		{#directory + "texture_rgba16_fixture.png", {{128, 64, 32, 128}, {0, 0, 0, 0}, {18, 86, 154, 255}}},
+	}
+	quad := compile_textured_quad(&r, 0, 0, 3, 1, {255, 255, 255, 255})
+	for c in cases {
+		texture, size := r.load_texture(r.user_data, c.path)
+		if !testing.expect(t, texture != 0) {
+			return
+		}
+		testing.expect_value(t, size, rml.Vector2i{3, 1})
+		if !testing.expect_value(t, metal.renderer_begin_frame(&r, {}), metal.Error.None) {
+			return
+		}
+		r.render_geometry(r.user_data, quad, {}, texture)
+		if !testing.expect_value(t, metal.renderer_end_frame(&r), metal.Error.None) {
+			return
+		}
+		pixels: [3][4]u8
+		if !testing.expect_value(t, metal.target_read_pixels(&target, pixels[:]), metal.Error.None) {
+			return
+		}
+		testing.expectf(t, pixels == c.want, "%s: got %v, want %v", c.path, pixels, c.want)
+		r.release_texture(r.user_data, texture)
+	}
 }
 
 corrupt_copy :: proc(bytes: []u8) -> []u8 {

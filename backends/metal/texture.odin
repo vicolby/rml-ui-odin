@@ -31,20 +31,23 @@ load_texture :: proc(user_data: rawptr, source: string) -> (rml.Texture_Handle, 
 	if read_err != nil {
 		return 0, {}
 	}
-	header, header_err := png.load_from_bytes(file, {.return_header})
-	defer image.destroy(header)
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	decode_allocator := mem.dynamic_arena_allocator(&arena)
+	header, header_err := png.load_from_bytes(file, {.return_header}, decode_allocator)
 	if header_err != nil || header.width <= 0 || header.height <= 0 || header.width > MAX_TEXTURE_SIZE || header.height > MAX_TEXTURE_SIZE {
 		return 0, {}
 	}
-	// The loader premultiplies, adds an opaque alpha channel where there is none, and
-	// expands grayscale and palettes to RGBA.
-	img, err := png.load_from_bytes(file, {.alpha_add_if_missing, .alpha_premultiply})
+	options: png.Options = {.alpha_add_if_missing, .alpha_premultiply}
+	if header.depth == 16 {
+		options -= {.alpha_premultiply}
+		options += {.return_metadata}
+	}
+	img, err := png.load_from_bytes(file, options, decode_allocator)
 	if err != nil {
-		// A failed load frees what it allocated, except for a partially built image.
-		image.destroy(img)
 		return 0, {}
 	}
-	defer image.destroy(img)
 	if img.channels != 4 || img.width <= 0 || img.height <= 0 || img.width > MAX_TEXTURE_SIZE || img.height > MAX_TEXTURE_SIZE {
 		return 0, {}
 	}
@@ -62,9 +65,30 @@ load_texture :: proc(user_data: rawptr, source: string) -> (rml.Texture_Handle, 
 			return 0, {}
 		}
 		samples := mem.slice_data_cast([]u16, pixels)
+		key: [3]u16
+		has_key := false
+		info := img.metadata.(^image.PNG_Info)
+		for chunk in info.chunks {
+			if chunk.header.type == .tRNS {
+				values := mem.slice_data_cast([]u16be, chunk.data)
+				key = {u16(values[0]), u16(values[0]), u16(values[0])}
+				if len(values) == 3 {
+					key = {u16(values[0]), u16(values[1]), u16(values[2])}
+				}
+				has_key = true
+			}
+		}
 		narrow = make([]u8, len(samples), context.allocator)
-		for sample, i in samples {
-			narrow[i] = u8(sample >> 8)
+		for i := 0; i < len(samples); i += 4 {
+			alpha := u32(samples[i + 3])
+			if has_key {
+				rgb := [3]u16{samples[i], samples[i + 1], samples[i + 2]}
+				alpha = 0 if rgb == key else 65535
+			}
+			for k in 0 ..< 3 {
+				narrow[i + k] = u8((u32(samples[i + k]) * alpha / 65535) >> 8)
+			}
+			narrow[i + 3] = u8(alpha >> 8)
 		}
 		pixels = narrow
 	case:
