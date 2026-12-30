@@ -1,6 +1,7 @@
 #+build darwin
 
-// A synchronous Metal clear target. This package does not implement Render_Interface.
+// A synchronous Metal render target (offscreen or view-backed) and a Render_Interface
+// that draws filled, untextured geometry into it.
 package metal
 
 import NS "core:sys/darwin/Foundation"
@@ -152,8 +153,9 @@ target_clear :: proc(t: ^Target, rgba: [4]f64) -> Error {
 	return .None
 }
 
-// Read an offscreen target after clear, into exactly width*height caller-owned
-// RGBA pixels in row order. No sRGB conversion or alpha premultiplication.
+// Read an offscreen target after target_clear or renderer_end_frame, into exactly
+// width*height caller-owned RGBA pixels in row order. No sRGB conversion or alpha
+// premultiplication; renderer output retains its premultiplied alpha.
 target_read_pixels :: proc(t: ^Target, pixels: [][4]u8) -> Error {
 	if t.texture == nil || len(pixels) != t.width * t.height {
 		return .Invalid_Argument
