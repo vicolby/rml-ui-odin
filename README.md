@@ -185,9 +185,10 @@ and run the tests.
 renderer and the box font, and assert on layout, events and rendered pixels. Odin's tracking allocator checks every
 test for leaks. Tests run on one thread (`-define:ODIN_TEST_THREADS=1`) because RmlUi keeps global state. The
 FreeType font engine has its own test, which runs with `make test FREETYPE=1`.
-On macOS, offscreen Metal tests check every pixel after clearing a target, after drawing opaque and translucent
-rectangles, and after rendering a document that is compared with the software renderer; they skip with a message
-when no Metal device is available. Other platforms skip the Metal test without importing the backend.
+On macOS, offscreen Metal tests check every pixel after clearing a target and after drawing an opaque rectangle,
+sample pixels around translucent overlaps, and compare a rendered document pixel by pixel with the software
+renderer; they skip with a message when no Metal device is available. Other platforms skip Metal coverage without
+importing the backend.
 
 CI (`.github/workflows/ci.yml`) runs `make check`, `make test`, `make run-example` and `make test DEBUG=1` on Linux and
 macOS, and `make test FREETYPE=1` on Linux.

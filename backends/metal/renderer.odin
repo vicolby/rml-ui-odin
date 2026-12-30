@@ -73,11 +73,10 @@ Geometry :: struct {
 // Target. Pass &renderer.interface to rml.create_context.
 //
 // Supported: compile_geometry, render_geometry, release_geometry. The geometry's
-// texture handle and tex_coord are ignored. Everything else RmlUi can ask for is
-// outside this slice and does not crash: textures never load (load_texture and
+// texture handle and tex_coord are ignored. Textures never load (load_texture and
 // generate_texture return 0), scissor regions are accepted but not applied, and the
-// optional clip mask, transform, layer, filter and shader procedures are left nil, so
-// RmlUi reports them as unsupported.
+// optional clip mask, transform, layer, filter and shader procedures are left nil.
+// Those optional calls do nothing or return 0 through the bindings' defaults.
 //
 // Do not copy or modify a live Renderer. Calls are serial, on the thread that
 // drives the Target. The Target must outlive the Renderer.
