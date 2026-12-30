@@ -17,8 +17,10 @@ Odin bindings for [RmlUi](https://github.com/mikke89/RmlUi), the C++ HTML/CSS us
 | `shim/rmlui_c.h`, `shim/rmlui_c.cpp` | The C API over RmlUi's C++ API that the Odin package calls. |
 | `backends/headless/` | `Software_Renderer` (a `Render_Interface`) and `Box_Font` (a `Font_Engine_Interface`). |
 | `backends/metal/` | macOS Metal backend: an offscreen RGBA-readback or CAMetalLayer-backed target, and a `Render_Interface` that draws filled geometry with premultiplied-alpha blending, honouring scissor regions, clip masks (stencil, for `border-radius` clipping) and transforms, and draws textured geometry (PNG images via `<img>` and `decorator: image(...)`, or `generate_texture`) with linear filtering. Layers, filters, shaders and text are not implemented yet. See [target](backends/metal/target.odin) and [renderer](backends/metal/renderer.odin) contracts. |
+| `backends/coretext/` | macOS CoreText font engine (a `Font_Engine_Interface`): loads fonts from files and memory without registering them system-wide, resolves faces by family, style and weight (read from the font's OS/2 weight class when not given), and reports fractional metrics and kerned string widths in whole pixels. Font paths are plain filesystem paths read directly, not through a custom `File_Interface`; load fonts with `rml.load_font_face_memory` when an app serves assets through its own file interface. Faces loaded as fallback faces are recorded but not used yet: glyphs a face lacks fall back to CoreText's own cascade until glyph drawing decides how fallback faces are used. `generate_string` draws nothing yet (glyph drawing with an atlas is the next slice). See [font_engine](backends/coretext/font_engine.odin). |
 | `examples/minimal/` | Loads a document, clicks a button through an event listener, renders to a PPM image. |
 | `tests/` | The test suite (`odin test`), headless. |
+| `tests/fonts/` | `RmlTestSans-Regular.ttf`, a 1.4 KB font generated for the CoreText tests (CC0, public domain): boxy glyphs with exact metrics, advances and one kerning pair. |
 | `vendor/RmlUi/` | RmlUi 6.3 (git submodule). |
 
 ## Building
@@ -145,8 +147,9 @@ inside callbacks.
 
 - The struct must stay at a fixed address until `rml.shutdown()`.
 - Install system, file and font engine interfaces before every `rml.initialise()`; `rml.shutdown()` forgets them.
-- RmlUi needs a font engine for text. Either implement `Font_Engine_Interface` (see `backends/headless/box_font.odin`)
-  or build with `FREETYPE=1` and call `rml.load_font_face(path)`.
+- RmlUi needs a font engine for text. Implement `Font_Engine_Interface` (see `backends/headless/box_font.odin`),
+  use the CoreText engine in `backends/coretext` on macOS, or build with `FREETYPE=1`. With the CoreText or
+  FreeType engine, load fonts with `rml.load_font_face(path)`.
 - A custom font engine draws glyphs from a `Texture_Source`, which RmlUi turns into textures on demand. Its
   `shutdown` callback must call `rml.texture_source_release_textures`, because RmlUi requires every render
   resource to be released before `rml.shutdown()` returns.
@@ -189,8 +192,9 @@ On macOS, offscreen Metal tests check every pixel after clearing a target and af
 sample pixels around translucent overlaps, check scissor, clip mask and transform results at exact pixels, check
 textures (orientation, filtering, alpha, tinting, loading and release), and
 compare rendered documents with the software renderer (except for the clip masks and transforms it ignores,
-which are checked at explicit pixels); they skip with a message when no Metal device is available. Other
-platforms skip Metal coverage without importing the backend.
+which are checked at explicit pixels); they skip with a message when no Metal device is available. CoreText
+font engine tests load and measure the font in `tests/fonts/`. Other platforms skip Metal and CoreText coverage
+without importing those backends.
 
 CI (`.github/workflows/ci.yml`) runs `make check`, `make test`, `make run-example` and `make test DEBUG=1` on Linux and
 macOS, and `make test FREETYPE=1` on Linux.
