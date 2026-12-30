@@ -147,8 +147,9 @@ inside callbacks.
 
 - The struct must stay at a fixed address until `rml.shutdown()`.
 - Install system, file and font engine interfaces before every `rml.initialise()`; `rml.shutdown()` forgets them.
-- RmlUi needs a font engine for text. Either implement `Font_Engine_Interface` (see `backends/headless/box_font.odin`)
-  or build with `FREETYPE=1` and call `rml.load_font_face(path)`.
+- RmlUi needs a font engine for text. Implement `Font_Engine_Interface` (see `backends/headless/box_font.odin`),
+  use the CoreText engine in `backends/coretext` on macOS, or build with `FREETYPE=1`. With the CoreText or
+  FreeType engine, load fonts with `rml.load_font_face(path)`.
 - A custom font engine draws glyphs from a `Texture_Source`, which RmlUi turns into textures on demand. Its
   `shutdown` callback must call `rml.texture_source_release_textures`, because RmlUi requires every render
   resource to be released before `rml.shutdown()` returns.
@@ -191,8 +192,9 @@ On macOS, offscreen Metal tests check every pixel after clearing a target and af
 sample pixels around translucent overlaps, check scissor, clip mask and transform results at exact pixels, check
 textures (orientation, filtering, alpha, tinting, loading and release), and
 compare rendered documents with the software renderer (except for the clip masks and transforms it ignores,
-which are checked at explicit pixels); they skip with a message when no Metal device is available. Other
-platforms skip Metal coverage without importing the backend.
+which are checked at explicit pixels); they skip with a message when no Metal device is available. CoreText
+font engine tests load and measure the font in `tests/fonts/`. Other platforms skip Metal and CoreText coverage
+without importing those backends.
 
 CI (`.github/workflows/ci.yml`) runs `make check`, `make test`, `make run-example` and `make test DEBUG=1` on Linux and
 macOS, and `make test FREETYPE=1` on Linux.

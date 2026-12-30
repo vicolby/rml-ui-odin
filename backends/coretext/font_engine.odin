@@ -24,11 +24,11 @@ DEFAULT_WEIGHT :: 400
 
 @(private)
 Face :: struct {
-	family:        string, // Owned.
-	style:         rml.Font_Style,
-	weight:        int,
-	fallback:      bool,
-	descriptor:    CT.FontDescriptorRef, // Owned.
+	family:     string, // Owned.
+	style:      rml.Font_Style,
+	weight:     int,
+	fallback:   bool,
+	descriptor: CT.FontDescriptorRef, // Owned.
 }
 
 // A face at one pixel size. Its handle is its index plus one, so handles are stable and never 0.
