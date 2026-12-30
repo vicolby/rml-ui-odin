@@ -238,9 +238,7 @@ font_weight :: proc(font: CT.FontRef, traits: CT.FontSymbolicTraits) -> int {
 }
 
 // The best face for the request, or -1. A style mismatch weighs more than any weight
-// difference. Faces loaded with fallback_face set are recorded but not yet used, neither for
-// family lookup nor for measuring: glyphs a face lacks fall back to CoreText's own cascade.
-// How fallback faces are used is decided with glyph drawing, so measuring and drawing agree.
+// difference. See font_engine_layout_string for fallback behavior.
 @(private)
 find_face :: proc(e: ^Font_Engine, family: string, style: rml.Font_Style, weight: rml.Font_Weight) -> int {
 	wanted := DEFAULT_WEIGHT if weight == .Auto else int(weight)
@@ -432,8 +430,8 @@ generate_string :: proc(
 	return width
 }
 
-// Constant: a glyph never changes once drawn, and release_font_resources invalidates the
-// handles RmlUi caches geometry against.
+// Constant: cached glyph bitmaps do not change. The shim tracks texture replacement
+// independently; see rml.texture_source_release_textures.
 @(private)
 get_version :: proc(user_data: rawptr, face: rml.Font_Face_Handle) -> int {
 	return 0

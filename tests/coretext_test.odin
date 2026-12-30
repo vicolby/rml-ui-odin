@@ -814,8 +814,8 @@ test_coretext_atlas_invalidation_preserves_pending_lines :: proc(t: ^testing.T) 
 	documents: [2]^rml.Document
 	for ctx, i in contexts {
 		documents[i] = rml.context_load_document_from_memory(ctx, fmt.tprintf(`<rml><head><style>
-			body { font-family: "RmlTest Sans"; font-size: 400px; }
-			#text { white-space: pre; }
+			body {{ font-family: "RmlTest Sans"; font-size: 400px; }}
+			#text {{ white-space: pre; }}
 		</style></head><body><div id="text">%s</div></body></rml>`, texts[i]))
 		if !testing.expect(t, documents[i] != nil) {
 			return

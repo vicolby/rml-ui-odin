@@ -34,7 +34,10 @@ texture_source_init :: proc(source: ^Texture_Source) {
 	}, source)
 }
 
-// Releases the textures generated so far; they are generated again when next used.
+// Releases generated textures and invalidates cached font geometry. Textures are generated
+// again when next used. During generate_string, pass its render_manager and mesh_list to
+// refresh texture references in meshes already appended for earlier lines. Both may be nil
+// when no pending meshes need refreshing.
 // A font engine must call this (or texture_source_destroy) from its shutdown callback at the
 // latest: RmlUi requires every render resource to be released before shutdown returns.
 texture_source_release_textures :: proc(source: ^Texture_Source, render_manager: ^Render_Manager = nil, meshes: ^Mesh_List = nil) {

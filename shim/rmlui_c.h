@@ -429,9 +429,8 @@ typedef bool (*rml_texture_callback)(void* user, rml_callback_texture* texture);
 
 /* A texture generated on demand, for example a glyph atlas. */
 rml_texture_source* rml_texture_source_create(rml_texture_callback callback, void* user);
-/* Releases the textures generated so far; they are generated again when next used. A font engine must call this (or
- * destroy the source) from its shutdown callback at the latest, because RmlUi requires every render resource to be
- * released before Rml::Shutdown() returns. */
+/* Releases generated textures. See texture_source_release_textures in rmlui/font_engine.odin
+ * for invalidation, pending-mesh refresh and shutdown requirements. */
 void rml_texture_source_release_textures(rml_texture_source* source, rml_render_manager* render_manager, rml_mesh_list* meshes);
 /* Destroy only once no geometry uses the texture, for example from the font engine's shutdown callback. */
 void rml_texture_source_destroy(rml_texture_source* source);
