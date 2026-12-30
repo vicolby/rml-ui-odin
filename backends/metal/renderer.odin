@@ -141,10 +141,9 @@ Geometry :: struct {
 // release_texture). A non-zero texture handle is sampled at the vertex tex_coord with
 // linear filtering and clamp-to-edge addressing and multiplied by the vertex colour;
 // zero draws untextured. A handle that is not live draws nothing. Textures obey the
-// same scissor, clip mask and transform as untextured geometry. Textures RmlUi did not
-// release are released by renderer_destroy. The layer, filter and shader procedures
-// are left nil. Those optional calls do nothing or return 0 through the bindings'
-// defaults.
+// same scissor, clip mask and transform as untextured geometry. See renderer_destroy
+// for cleanup. The layer, filter and shader procedures are left nil. Those optional
+// calls do nothing or return 0 through the bindings' defaults.
 //
 // Do not copy or modify a live Renderer. Calls are serial, on the thread that
 // drives the Target. The Target must outlive the Renderer.
@@ -207,8 +206,9 @@ renderer_init :: proc(r: ^Renderer, target: ^Target, allocator := context.alloca
 	return .None
 }
 
-// Releases GPU resources and every geometry RmlUi did not release, and abandons an
-// unfinished frame. Call after rml.shutdown. Safe on a zero-valued renderer.
+// Releases GPU resources, including geometry and textures RmlUi did not release,
+// and abandons an unfinished frame. Call after rml.shutdown. Safe on a zero-valued
+// renderer.
 renderer_destroy :: proc(r: ^Renderer) {
 	if r.encoder != nil {
 		r.encoder->endEncoding()
