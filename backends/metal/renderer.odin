@@ -4,7 +4,6 @@ package metal
 
 import "base:runtime"
 import "core:c"
-import "core:log"
 import "core:mem"
 
 import NS "core:sys/darwin/Foundation"
@@ -47,7 +46,7 @@ vertex Fragment_Input vertex_main(uint id [[vertex_id]],
 	float2 p = float2(v.position) + u.translation;
 	// RmlUi's transform maps translated pixel positions to pixel positions. The pixel
 	// to clip space step is affine, so applying it to the homogeneous result keeps
-	// perspective transforms correct: x_clip = 2 x / width - w, y_clip = h - 2 y / height.
+	// perspective transforms correct: x_clip = 2 x / width - w, y_clip = w - 2 y / height.
 	float4 q = u.transform * float4(p, 0.0, 1.0);
 	Fragment_Input out;
 	out.position = float4(q.x / u.viewport.x * 2.0 - q.w, q.w - q.y / u.viewport.y * 2.0, 0.0, q.w);
@@ -92,6 +91,9 @@ Stencil_Mode :: enum {
 	Write,
 	// Intersect: pixels equal to the reference value are incremented.
 	Increment,
+	// Rebase a saturated mask: clear pixels outside it, then retain only bit zero.
+	Keep_Inside,
+	Reduce,
 }
 
 // The per-frame render state RmlUi drives through the Render_Interface. It has
@@ -104,11 +106,10 @@ State :: struct {
 	mask_enabled:        bool,
 	// The stencil value that lies inside the clip mask. Intersect raises it by one.
 	mask_value:          u32,
-	mask_limit_reported: bool,
 	transform:           rml.Matrix4f,
 }
 
-// Clip mask nesting is limited to 255 levels; deeper intersections are not applied.
+// Rebase the current mask before an intersection would saturate the stencil.
 @(private)
 STENCIL_MAX :: 255
 
@@ -153,7 +154,7 @@ Renderer :: struct {
 	drawable:        ^CA.MetalDrawable,
 }
 
-// Builds the pipeline for a target that is already initialised. On failure the
+// Creates GPU resources for a target that is already initialised. On failure the
 // renderer is zeroed and nothing leaks.
 renderer_init :: proc(r: ^Renderer, target: ^Target, allocator := context.allocator) -> Error {
 	r^ = {}
@@ -184,7 +185,7 @@ renderer_init :: proc(r: ^Renderer, target: ^Target, allocator := context.alloca
 	return .None
 }
 
-// Releases the pipeline and every geometry RmlUi did not release, and abandons an
+// Releases GPU resources and every geometry RmlUi did not release, and abandons an
 // unfinished frame. Call after rml.shutdown. Safe on a zero-valued renderer.
 renderer_destroy :: proc(r: ^Renderer) {
 	if r.encoder != nil {
@@ -319,12 +320,19 @@ create_gpu_objects :: proc(r: ^Renderer) -> bool {
 		.Test      = {.Equal, .Keep},
 		.Write     = {.Always, .Replace},
 		.Increment = {.Equal, .IncrementClamp},
+		.Keep_Inside = {.Equal, .Keep},
+		.Reduce = {.Always, .Zero},
 	}
 	for mode in Stencil_Mode {
 		stencil := MTL.StencilDescriptor.alloc()->init()
 		defer stencil->release()
 		stencil->setStencilCompareFunction(operations[mode].compare)
 		stencil->setDepthStencilPassOperation(operations[mode].operation)
+		if mode == .Keep_Inside {
+			stencil->setStencilFailureOperation(.Zero)
+		} else if mode == .Reduce {
+			stencil->setWriteMask(STENCIL_MAX - 1)
+		}
 		state := MTL.DepthStencilDescriptor.alloc()->init()
 		defer state->release()
 		// Both faces, because triangle winding is not defined by RmlUi.
@@ -504,6 +512,8 @@ enable_clip_mask :: proc(user_data: rawptr, enable: bool) {
 // Set and 0 for Set_Inverse, whose outside is 1, so both test for 1. Intersect adds one
 // to the stencil value inside both the old mask and the geometry, which becomes the
 // new value to test for. The geometry is drawn with the current transform.
+// Masks cover the full target regardless of scissor: RmlUi caches them independently
+// of scissor changes. Only content draws apply the scissor region.
 @(private)
 render_to_clip_mask :: proc(user_data: rawptr, operation: rml.Clip_Mask_Operation, geometry: rml.Compiled_Geometry_Handle, translation: rml.Vector2f) {
 	r := (^Renderer)(user_data)
@@ -520,11 +530,15 @@ render_to_clip_mask :: proc(user_data: rawptr, operation: rml.Clip_Mask_Operatio
 		write_value = 1 if operation == .Set else 0
 	case .Intersect:
 		if r.state.mask_value >= STENCIL_MAX {
-			if !r.state.mask_limit_reported {
-				log.warn("Metal clip mask nesting is limited to 255 levels; deeper intersections are not applied")
-				r.state.mask_limit_reported = true
-			}
-			return
+			// Preserve precisely the current mask as value 1, making room for more
+			// intersections. Clear older values before retaining the low bit so
+			// previously excluded pixels cannot become part of the mask again.
+			r.encoder->setScissorRect({0, 0, NS.UInteger(r.target.width), NS.UInteger(r.target.height)})
+			set_stencil(r, r.clear_pipeline, .Keep_Inside, STENCIL_MAX)
+			r.encoder->drawPrimitives(.Triangle, 0, 3)
+			set_stencil(r, r.clear_pipeline, .Reduce, 0)
+			r.encoder->drawPrimitives(.Triangle, 0, 3)
+			r.state.mask_value = 1
 		}
 		mode = .Increment
 		write_value = r.state.mask_value

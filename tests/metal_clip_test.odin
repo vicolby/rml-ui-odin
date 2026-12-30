@@ -3,7 +3,6 @@
 package tests
 
 import "core:c"
-import "core:log"
 import "core:math"
 import "core:testing"
 
@@ -359,20 +358,10 @@ test_metal_clip_mask_deep_intersect :: proc(t: ^testing.T) {
 	mask := compile_rounded_rect(&r, {8, 8, 56, 40}, 2, {0, 0, 0, 255})
 	outer := compile_rounded_rect(&r, {8, 8, 56, 40}, 12, {0, 0, 0, 255})
 	fill := fill_target(&r)
-	warnings := 0
-	previous_logger := context.logger
-	defer context.logger = previous_logger
-	context.logger = log.Logger {
-		data = &warnings,
-		procedure = proc(data: rawptr, level: log.Level, text: string, options: log.Options, location := #caller_location) {
-			if level == .Warning {
-				(^int)(data)^ += 1
-			}
-		},
-	}
 	pixels: [CLIP_WIDTH * CLIP_HEIGHT][4]u8
-	for depth in ([?]int{2, 254, 255, 256, 300, 256}) {
-		warnings = 0
+	// Intersection retains the restrictive outer radius at every depth, including
+	// across multiple stencil rebases; skipping it would fill these corner pixels.
+	for depth in ([?]int{2, 254, 255, 256, 300, 510, 511, 768, 256}) {
 		if !testing.expect_value(t, metal.renderer_begin_frame(&r, CLEAR_COLOUR), metal.Error.None) {
 			return
 		}
@@ -387,15 +376,13 @@ test_metal_clip_mask_deep_intersect :: proc(t: ^testing.T) {
 			return
 		}
 		for p in ([?][2]int{{10, 10}, {53, 10}, {10, 37}, {53, 37}}) {
-			want := CLIP_CLEAR if depth <= 255 else CLIP_FILL
+			want := CLIP_CLEAR
 			testing.expectf(t, pixels[p.y * CLIP_WIDTH + p.x] == want, "depth %d: corner %v: got %v, want %v", depth, p, pixels[p.y * CLIP_WIDTH + p.x], want)
 		}
 		testing.expect_value(t, pixels[24 * CLIP_WIDTH + 32], CLIP_FILL)
 		testing.expect_value(t, pixels[24 * CLIP_WIDTH + 7], CLIP_CLEAR)
-		testing.expect_value(t, warnings, 0 if depth <= 255 else 1)
 	}
 	for operation in ([?]rml.Clip_Mask_Operation{.Set, .Set_Inverse}) {
-		warnings = 0
 		if !testing.expect_value(t, metal.renderer_begin_frame(&r, CLEAR_COLOUR), metal.Error.None) {
 			return
 		}
@@ -414,7 +401,6 @@ test_metal_clip_mask_deep_intersect :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, pixels[10 * CLIP_WIDTH + 10], CLIP_CLEAR if operation == .Set else CLIP_FILL)
 		testing.expect_value(t, pixels[24 * CLIP_WIDTH + 32], CLIP_FILL if operation == .Set else CLIP_CLEAR)
-		testing.expect_value(t, warnings, 1)
 	}
 }
 
@@ -670,13 +656,14 @@ test_metal_document_cached_mask_survives_scissor_change :: proc(t: ^testing.T) {
 	if !fixture_init(&f, t) {
 		return
 	}
+	// Force C's scissor independently of the absolute children's scroll extents.
 	document := `
 <rml>
 <head><style>
 	body { display: block; width: 100%; height: 100%; background-color: #102030; }
 	div { display: block; position: absolute; }
 	#a { left: 20px; top: 20px; width: 200px; height: 140px; overflow: hidden; border-radius: 20px; }
-	#c { left: 0px; top: 0px; width: 100px; height: 80px; overflow: hidden; }
+	#c { left: 0px; top: 0px; width: 100px; height: 80px; overflow: hidden; clip: always; }
 	#b { left: 0px; top: 0px; width: 60px; height: 50px; overflow: hidden; border-radius: 12px; }
 	#content { left: 0px; top: 0px; width: 160px; height: 100px; background-color: #ff0000; }
 	#g { left: 0px; top: 50px; width: 140px; height: 60px; background-color: #00ff00; }

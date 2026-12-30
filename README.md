@@ -21,9 +21,6 @@ Odin bindings for [RmlUi](https://github.com/mikke89/RmlUi), the C++ HTML/CSS us
 | `tests/` | The test suite (`odin test`), headless. |
 | `vendor/RmlUi/` | RmlUi 6.3 (git submodule). |
 
-Metal clip mask nesting is limited to 255 levels; deeper intersections are not applied.
-The renderer reports this limit through Odin's logger at most once per frame.
-
 ## Building
 
 Requirements: Odin (tested with `dev-2026-11a`), a C++17 compiler, GNU or BSD `make`, and git.
@@ -189,9 +186,10 @@ renderer and the box font, and assert on layout, events and rendered pixels. Odi
 test for leaks. Tests run on one thread (`-define:ODIN_TEST_THREADS=1`) because RmlUi keeps global state. The
 FreeType font engine has its own test, which runs with `make test FREETYPE=1`.
 On macOS, offscreen Metal tests check every pixel after clearing a target and after drawing an opaque rectangle,
-sample pixels around translucent overlaps, check scissor, clip mask and transform results at exact pixels, and compare rendered documents with the software
-renderer (except for the clip masks and transforms it ignores, which are checked at explicit pixels); they skip with a message when no Metal device is available. Other platforms skip Metal coverage without
-importing the backend.
+sample pixels around translucent overlaps, check scissor, clip mask and transform results at exact pixels, and
+compare rendered documents with the software renderer (except for the clip masks and transforms it ignores,
+which are checked at explicit pixels); they skip with a message when no Metal device is available. Other
+platforms skip Metal coverage without importing the backend.
 
 CI (`.github/workflows/ci.yml`) runs `make check`, `make test`, `make run-example` and `make test DEBUG=1` on Linux and
 macOS, and `make test FREETYPE=1` on Linux.
