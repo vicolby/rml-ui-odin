@@ -301,12 +301,22 @@ font_engine_layout_string :: proc(e: ^Font_Engine, face: rml.Font_Face_Handle, t
 			unit += 1
 			index += 1
 		}
+		rune_of[unit] = index
 	}
 
 	baseline := math.round(position.y)
 	runs := CT.LineGetGlyphRuns(line)
+	visual_run_start := 0
 	for i in 0 ..< CF.ArrayGetCount(runs) {
 		run := CT.RunRef(CF.ArrayGetValueAtIndex(runs, i))
+		run_start, run_end := 0, 0
+		right_to_left := false
+		if rune_of != nil {
+			range := CT.RunGetStringRange(run)
+			run_start = rune_of[range.location]
+			run_end = rune_of[range.location + range.length]
+			right_to_left = .RightToLeft in CT.RunGetStatus(run)
+		}
 		run_font := font
 		if value := CF.DictionaryGetValue(CT.RunGetAttributes(run), rawptr(CT.kFontAttributeName)); value != nil {
 			run_font = CT.FontRef(value)
@@ -330,7 +340,11 @@ font_engine_layout_string :: proc(e: ^Font_Engine, face: rml.Font_Face_Handle, t
 			}
 			pen := f32(positions[k].x)
 			if rune_of != nil {
-				pen += f32(rune_of[indices[k]]) * shaping.letter_spacing
+				index := rune_of[indices[k]] - run_start
+				if right_to_left {
+					index = run_end - rune_of[indices[k]] - 1
+				}
+				pen += f32(visual_run_start + index) * shaping.letter_spacing
 			}
 			origin := rml.Vector2f{math.round(position.x + pen), baseline}
 			top_left := origin + {f32(entry.offset.x), f32(entry.offset.y)}
@@ -345,6 +359,7 @@ font_engine_layout_string :: proc(e: ^Font_Engine, face: rml.Font_Face_Handle, t
 				coloured = e.atlas.fonts[font_index].coloured,
 			})
 		}
+		visual_run_start += run_end - run_start
 	}
 	return width
 }

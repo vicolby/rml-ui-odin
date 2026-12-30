@@ -429,6 +429,56 @@ test_coretext_quads_advance_by_measured_widths :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_coretext_letter_spacing_follows_visual_order :: proc(t: ^testing.T) {
+	f: Coretext_Fixture
+	coretext_fixture_init(&f)
+	defer coretext_fixture_destroy(&f)
+	face := coretext_test_face(t, &f)
+	cases := []struct {
+		text:           string,
+		visual_indices: []int,
+		characters:     int,
+	} {
+		{"אא", []int{0, 1}, 2},
+		{"WאאW", []int{0, 1, 2, 3}, 4},
+		{"אWא", []int{0, 1, 2}, 3},
+		{"א😀א", []int{0, 1, 2}, 3},
+		{"א א", []int{0, 2}, 3},
+	}
+	for c in cases {
+		plain, plain_width := coretext_quads(&f, face, c.text)
+		defer delete(plain)
+		if !testing.expect_value(t, len(plain), len(c.visual_indices)) {
+			continue
+		}
+		for spacing in ([]f32{12, -7}) {
+			shaping := rml.Text_Shaping_Context{letter_spacing = spacing}
+			spaced, width := coretext_quads(&f, face, c.text, shaping)
+			defer delete(spaced)
+			if !testing.expect_value(t, len(spaced), len(plain)) {
+				continue
+			}
+			for q, k in plain {
+				visual_order := 0
+				for other in plain {
+					visual_order += int(other.min.x < q.min.x)
+				}
+				shift := f32(c.visual_indices[visual_order]) * spacing
+				testing.expect_value(t, spaced[k].min, q.min + rml.Vector2f{shift, 0})
+				testing.expect_value(t, spaced[k].max, q.max + rml.Vector2f{shift, 0})
+				testing.expect_value(t, spaced[k].uv_min, q.uv_min)
+				testing.expect_value(t, spaced[k].uv_max, q.uv_max)
+			}
+			expected_width := plain_width + c.characters * int(spacing)
+			testing.expect_value(t, width, expected_width)
+			testing.expect_value(t, coretext_width(&f, face, c.text, 0, shaping), expected_width)
+			e := &f.engine
+			testing.expect_value(t, e.generate_string(e.user_data, nil, face, 0, c.text, {0, 0}, {255, 255, 255, 255}, 1, shaping, nil), expected_width)
+		}
+	}
+}
+
+@(test)
 test_coretext_odd_text_does_not_crash :: proc(t: ^testing.T) {
 	f: Coretext_Fixture
 	coretext_fixture_init(&f)
