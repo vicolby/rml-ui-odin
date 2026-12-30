@@ -3,6 +3,7 @@
 package tests
 
 import "core:c"
+import "core:log"
 import "core:math"
 import "core:testing"
 
@@ -271,7 +272,6 @@ test_metal_clip_mask_operations :: proc(t: ^testing.T) {
 	}
 }
 
-// Mask geometry is clipped by the scissor region, and the mask drawn colourless.
 @(test)
 test_metal_clip_mask_with_scissor :: proc(t: ^testing.T) {
 	target: metal.Target
@@ -298,9 +298,8 @@ test_metal_clip_mask_with_scissor :: proc(t: ^testing.T) {
 	expect_pixels(t, pixels[:], "mask and scissor", proc(x, y: int) -> bool {return in_rect(MASK_A, x, y) && in_rect({0, 0, 24, 20}, x, y)})
 }
 
-// More nested intersections than the stencil buffer can count are ignored, not wrapped.
 @(test)
-test_metal_clip_mask_deep_intersect :: proc(t: ^testing.T) {
+test_metal_clip_mask_survives_scissor_changes :: proc(t: ^testing.T) {
 	target: metal.Target
 	r: metal.Renderer
 	if !metal_setup(t, &target, &r, CLIP_WIDTH, CLIP_HEIGHT) {
@@ -310,20 +309,113 @@ test_metal_clip_mask_deep_intersect :: proc(t: ^testing.T) {
 
 	mask := compile_rect(&r, f32(MASK_A.x0), f32(MASK_A.y0), f32(MASK_A.x1), f32(MASK_A.y1), {0, 0, 0, 255})
 	fill := fill_target(&r)
-	if !testing.expect_value(t, metal.renderer_begin_frame(&r, CLEAR_COLOUR), metal.Error.None) {
-		return
-	}
-	r.enable_clip_mask(r.user_data, true)
-	r.render_to_clip_mask(r.user_data, .Set, mask, {})
-	for _ in 0 ..< 300 {
-		r.render_to_clip_mask(r.user_data, .Intersect, mask, {})
-	}
-	r.render_geometry(r.user_data, fill, {}, 0)
+	background := compile_rect(&r, 0, 0, CLIP_WIDTH, CLIP_HEIGHT, CLIP_CLEAR)
 	pixels: [CLIP_WIDTH * CLIP_HEIGHT][4]u8
-	if !finish_clip_frame(t, &target, &r, pixels[:]) {
+	for operation in rml.Clip_Mask_Operation {
+		for region in ([?]rml.Rectanglei{{{0, 0}, {24, CLIP_HEIGHT}}, {{0, 0}, {CLIP_WIDTH, 20}}, {{0, 0}, {0, 0}}, {{-10, -10}, {-2, -2}}, {{70, 50}, {80, 60}}}) {
+			for disable in ([?]bool{false, true}) {
+				if !testing.expect_value(t, metal.renderer_begin_frame(&r, CLEAR_COLOUR), metal.Error.None) {
+					return
+				}
+				r.enable_clip_mask(r.user_data, true)
+				r.render_to_clip_mask(r.user_data, .Set, fill, {})
+				r.enable_scissor_region(r.user_data, true)
+				r.set_scissor_region(r.user_data, region)
+				r.render_geometry(r.user_data, background, {}, 0)
+				r.render_to_clip_mask(r.user_data, operation, mask, {})
+				r.render_geometry(r.user_data, fill, {}, 0)
+				if disable {
+					r.enable_scissor_region(r.user_data, false)
+				} else {
+					r.set_scissor_region(r.user_data, {{0, 0}, {CLIP_WIDTH, CLIP_HEIGHT}})
+				}
+				r.render_geometry(r.user_data, fill, {}, 0)
+				if !finish_clip_frame(t, &target, &r, pixels[:]) {
+					return
+				}
+				for y in 0 ..< CLIP_HEIGHT {
+					for x in 0 ..< CLIP_WIDTH {
+						inside := in_rect(MASK_A, x, y)
+						want := CLIP_FILL if inside != (operation == .Set_Inverse) else CLIP_CLEAR
+						if !testing.expectf(t, pixels[y * CLIP_WIDTH + x] == want, "%v, scissor %v, disabled %v: pixel (%d, %d): got %v, want %v", operation, region, disable, x, y, pixels[y * CLIP_WIDTH + x], want) {
+							return
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+@(test)
+test_metal_clip_mask_deep_intersect :: proc(t: ^testing.T) {
+	target: metal.Target
+	r: metal.Renderer
+	if !metal_setup(t, &target, &r, CLIP_WIDTH, CLIP_HEIGHT) {
 		return
 	}
-	expect_pixels(t, pixels[:], "deep intersect", proc(x, y: int) -> bool {return in_rect(MASK_A, x, y)})
+	defer metal_teardown(&target, &r)
+
+	mask := compile_rounded_rect(&r, {8, 8, 56, 40}, 2, {0, 0, 0, 255})
+	outer := compile_rounded_rect(&r, {8, 8, 56, 40}, 12, {0, 0, 0, 255})
+	fill := fill_target(&r)
+	warnings := 0
+	previous_logger := context.logger
+	defer context.logger = previous_logger
+	context.logger = log.Logger {
+		data = &warnings,
+		procedure = proc(data: rawptr, level: log.Level, text: string, options: log.Options, location := #caller_location) {
+			if level == .Warning {
+				(^int)(data)^ += 1
+			}
+		},
+	}
+	pixels: [CLIP_WIDTH * CLIP_HEIGHT][4]u8
+	for depth in ([?]int{2, 254, 255, 256, 300, 256}) {
+		warnings = 0
+		if !testing.expect_value(t, metal.renderer_begin_frame(&r, CLEAR_COLOUR), metal.Error.None) {
+			return
+		}
+		r.enable_clip_mask(r.user_data, true)
+		r.render_to_clip_mask(r.user_data, .Set, mask, {})
+		for _ in 1 ..< depth - 1 {
+			r.render_to_clip_mask(r.user_data, .Intersect, mask, {})
+		}
+		r.render_to_clip_mask(r.user_data, .Intersect, outer, {})
+		r.render_geometry(r.user_data, fill, {}, 0)
+		if !finish_clip_frame(t, &target, &r, pixels[:]) {
+			return
+		}
+		for p in ([?][2]int{{10, 10}, {53, 10}, {10, 37}, {53, 37}}) {
+			want := CLIP_CLEAR if depth <= 255 else CLIP_FILL
+			testing.expectf(t, pixels[p.y * CLIP_WIDTH + p.x] == want, "depth %d: corner %v: got %v, want %v", depth, p, pixels[p.y * CLIP_WIDTH + p.x], want)
+		}
+		testing.expect_value(t, pixels[24 * CLIP_WIDTH + 32], CLIP_FILL)
+		testing.expect_value(t, pixels[24 * CLIP_WIDTH + 7], CLIP_CLEAR)
+		testing.expect_value(t, warnings, 0 if depth <= 255 else 1)
+	}
+	for operation in ([?]rml.Clip_Mask_Operation{.Set, .Set_Inverse}) {
+		warnings = 0
+		if !testing.expect_value(t, metal.renderer_begin_frame(&r, CLEAR_COLOUR), metal.Error.None) {
+			return
+		}
+		r.enable_clip_mask(r.user_data, true)
+		r.render_to_clip_mask(r.user_data, .Set, mask, {})
+		for _ in 0 ..< 300 {
+			r.render_to_clip_mask(r.user_data, .Intersect, mask, {})
+		}
+		r.render_to_clip_mask(r.user_data, operation, outer, {})
+		for _ in 0 ..< 300 {
+			r.render_to_clip_mask(r.user_data, .Intersect, fill, {})
+		}
+		r.render_geometry(r.user_data, fill, {}, 0)
+		if !finish_clip_frame(t, &target, &r, pixels[:]) {
+			return
+		}
+		testing.expect_value(t, pixels[10 * CLIP_WIDTH + 10], CLIP_CLEAR if operation == .Set else CLIP_FILL)
+		testing.expect_value(t, pixels[24 * CLIP_WIDTH + 32], CLIP_FILL if operation == .Set else CLIP_CLEAR)
+		testing.expect_value(t, warnings, 1)
+	}
 }
 
 // Scissor, clip mask and transform start every frame disabled and at the identity.
@@ -563,6 +655,48 @@ test_metal_document_overflow_scissor_matches_headless :: proc(t: ^testing.T) {
 	testing.expect(t, pixels[40 * DOC_WIDTH + 100] != pixels[0])
 	testing.expect_value(t, pixels[100 * DOC_WIDTH + 140], pixels[0])
 	testing.expect_value(t, pixels[90 * DOC_WIDTH + 90], pixels[0])
+}
+
+@(test)
+test_metal_document_cached_mask_survives_scissor_change :: proc(t: ^testing.T) {
+	target: metal.Target
+	r: metal.Renderer
+	if !metal_setup(t, &target, &r, DOC_WIDTH, DOC_HEIGHT) {
+		return
+	}
+	defer metal_teardown(&target, &r)
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture_init(&f, t) {
+		return
+	}
+	document := `
+<rml>
+<head><style>
+	body { display: block; width: 100%; height: 100%; background-color: #102030; }
+	div { display: block; position: absolute; }
+	#a { left: 20px; top: 20px; width: 200px; height: 140px; overflow: hidden; border-radius: 20px; }
+	#c { left: 0px; top: 0px; width: 100px; height: 80px; overflow: hidden; }
+	#b { left: 0px; top: 0px; width: 60px; height: 50px; overflow: hidden; border-radius: 12px; }
+	#content { left: 0px; top: 0px; width: 160px; height: 100px; background-color: #ff0000; }
+	#g { left: 0px; top: 50px; width: 140px; height: 60px; background-color: #00ff00; }
+	#d { left: 120px; top: 0px; width: 160px; height: 180px; background-color: #0000ff; }
+</style></head>
+<body><div id="a"><div id="c"><div id="b"><div id="content"/></div><div id="g"/></div><div id="d"/></div></body>
+</rml>
+`
+	pixels: [DOC_WIDTH * DOC_HEIGHT][4]u8
+	if !render_document_both(t, &f, &target, &r, document, pixels[:]) {
+		return
+	}
+	testing.expect_value(t, pixels[45 * DOC_WIDTH + 50], [4]u8{255, 0, 0, 255})
+	testing.expect_value(t, pixels[80 * DOC_WIDTH + 40], [4]u8{0, 255, 0, 255})
+	for p in ([?][2]int{{180, 50}, {180, 140}, {215, 80}}) {
+		testing.expectf(t, pixels[p.y * DOC_WIDTH + p.x] == [4]u8{0, 0, 255, 255}, "sibling pixel %v: got %v, want blue", p, pixels[p.y * DOC_WIDTH + p.x])
+	}
+	for p in ([?][2]int{{21, 21}, {219, 21}, {125, 85}, {40, 105}, {225, 80}, {180, 165}}) {
+		testing.expectf(t, pixels[p.y * DOC_WIDTH + p.x] == [4]u8{16, 32, 48, 255}, "clipped pixel %v: got %v, want background", p, pixels[p.y * DOC_WIDTH + p.x])
+	}
 }
 
 // border-radius with overflow: hidden is a stencil clip mask and transform is a matrix.

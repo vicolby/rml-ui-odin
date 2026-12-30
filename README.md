@@ -21,6 +21,9 @@ Odin bindings for [RmlUi](https://github.com/mikke89/RmlUi), the C++ HTML/CSS us
 | `tests/` | The test suite (`odin test`), headless. |
 | `vendor/RmlUi/` | RmlUi 6.3 (git submodule). |
 
+Metal clip mask nesting is limited to 255 levels; deeper intersections are not applied.
+The renderer reports this limit through Odin's logger at most once per frame.
+
 ## Building
 
 Requirements: Odin (tested with `dev-2026-11a`), a C++17 compiler, GNU or BSD `make`, and git.

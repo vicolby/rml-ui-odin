@@ -4,6 +4,7 @@ package metal
 
 import "base:runtime"
 import "core:c"
+import "core:log"
 import "core:mem"
 
 import NS "core:sys/darwin/Foundation"
@@ -97,15 +98,17 @@ Stencil_Mode :: enum {
 // exactly one home, here, and renderer_begin_frame resets it to RmlUi's defaults.
 @(private)
 State :: struct {
-	scissor_enabled: bool,
+	scissor_enabled:     bool,
 	// RmlUi pixels, origin top left; p1 exclusive. Clamped when applied.
-	scissor:         rml.Rectanglei,
-	mask_enabled:    bool,
+	scissor:             rml.Rectanglei,
+	mask_enabled:        bool,
 	// The stencil value that lies inside the clip mask. Intersect raises it by one.
-	mask_value:      u32,
-	transform:       rml.Matrix4f,
+	mask_value:          u32,
+	mask_limit_reported: bool,
+	transform:           rml.Matrix4f,
 }
 
+// Clip mask nesting is limited to 255 levels; deeper intersections are not applied.
 @(private)
 STENCIL_MAX :: 255
 
@@ -125,8 +128,6 @@ Geometry :: struct {
 // never load (load_texture and generate_texture return 0), and the layer, filter
 // and shader procedures are left nil. Those optional calls do nothing or return 0
 // through the bindings' defaults.
-//
-// Intersect nests at most 254 deep after a Set; deeper operations are ignored.
 //
 // Do not copy or modify a live Renderer. Calls are serial, on the thread that
 // drives the Target. The Target must outlive the Renderer.
@@ -502,8 +503,7 @@ enable_clip_mask :: proc(user_data: rawptr, enable: bool) {
 // Set and Set_Inverse start from a fully rewritten mask: inside is stencil value 1 for
 // Set and 0 for Set_Inverse, whose outside is 1, so both test for 1. Intersect adds one
 // to the stencil value inside both the old mask and the geometry, which becomes the
-// new value to test for. The geometry is clipped by the current scissor region and
-// drawn with the current transform, like any other.
+// new value to test for. The geometry is drawn with the current transform.
 @(private)
 render_to_clip_mask :: proc(user_data: rawptr, operation: rml.Clip_Mask_Operation, geometry: rml.Compiled_Geometry_Handle, translation: rml.Vector2f) {
 	r := (^Renderer)(user_data)
@@ -520,15 +520,20 @@ render_to_clip_mask :: proc(user_data: rawptr, operation: rml.Clip_Mask_Operatio
 		write_value = 1 if operation == .Set else 0
 	case .Intersect:
 		if r.state.mask_value >= STENCIL_MAX {
+			if !r.state.mask_limit_reported {
+				log.warn("Metal clip mask nesting is limited to 255 levels; deeper intersections are not applied")
+				r.state.mask_limit_reported = true
+			}
 			return
 		}
 		mode = .Increment
 		write_value = r.state.mask_value
 		r.state.mask_value += 1
 	}
-	if g.index_count == 0 || !apply_scissor(r) {
+	if g.index_count == 0 {
 		return
 	}
+	r.encoder->setScissorRect({0, 0, NS.UInteger(r.target.width), NS.UInteger(r.target.height)})
 	set_stencil(r, r.mask_pipeline, mode, write_value)
 	draw_geometry(r, g, translation)
 }
