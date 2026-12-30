@@ -16,7 +16,7 @@ Odin bindings for [RmlUi](https://github.com/mikke89/RmlUi), the C++ HTML/CSS us
 | `rmlui/` | The Odin package (`package rmlui`). `foreign.odin` holds every foreign declaration. |
 | `shim/rmlui_c.h`, `shim/rmlui_c.cpp` | The C API over RmlUi's C++ API that the Odin package calls. |
 | `backends/headless/` | `Software_Renderer` (a `Render_Interface`) and `Box_Font` (a `Font_Engine_Interface`). |
-| `backends/metal/` | macOS Metal backend: an offscreen RGBA-readback or CAMetalLayer-backed target, and a `Render_Interface` that draws filled, untextured geometry with premultiplied-alpha blending. Textures, scissor, clip masks, transforms, filters, shaders and text are not implemented yet. See [target](backends/metal/target.odin) and [renderer](backends/metal/renderer.odin) contracts. |
+| `backends/metal/` | macOS Metal backend: an offscreen RGBA-readback or CAMetalLayer-backed target, and a `Render_Interface` that draws filled, untextured geometry with premultiplied-alpha blending, honouring scissor regions, clip masks (stencil, for `border-radius` clipping) and transforms. Textures, layers, filters, shaders and text are not implemented yet. See [target](backends/metal/target.odin) and [renderer](backends/metal/renderer.odin) contracts. |
 | `examples/minimal/` | Loads a document, clicks a button through an event listener, renders to a PPM image. |
 | `tests/` | The test suite (`odin test`), headless. |
 | `vendor/RmlUi/` | RmlUi 6.3 (git submodule). |
@@ -186,8 +186,8 @@ renderer and the box font, and assert on layout, events and rendered pixels. Odi
 test for leaks. Tests run on one thread (`-define:ODIN_TEST_THREADS=1`) because RmlUi keeps global state. The
 FreeType font engine has its own test, which runs with `make test FREETYPE=1`.
 On macOS, offscreen Metal tests check every pixel after clearing a target and after drawing an opaque rectangle,
-sample pixels around translucent overlaps, and compare a rendered document pixel by pixel with the software
-renderer; they skip with a message when no Metal device is available. Other platforms skip Metal coverage without
+sample pixels around translucent overlaps, check scissor, clip mask and transform results at exact pixels, and compare rendered documents with the software
+renderer (except for the clip masks and transforms it ignores, which are checked at explicit pixels); they skip with a message when no Metal device is available. Other platforms skip Metal coverage without
 importing the backend.
 
 CI (`.github/workflows/ci.yml`) runs `make check`, `make test`, `make run-example` and `make test DEBUG=1` on Linux and
