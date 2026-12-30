@@ -16,7 +16,7 @@ Odin bindings for [RmlUi](https://github.com/mikke89/RmlUi), the C++ HTML/CSS us
 | `rmlui/` | The Odin package (`package rmlui`). `foreign.odin` holds every foreign declaration. |
 | `shim/rmlui_c.h`, `shim/rmlui_c.cpp` | The C API over RmlUi's C++ API that the Odin package calls. |
 | `backends/headless/` | `Software_Renderer` (a `Render_Interface`) and `Box_Font` (a `Font_Engine_Interface`). |
-| `backends/metal/` | macOS Metal clear targets: offscreen RGBA readback or a CAMetalLayer attached to an NSView. |
+| `backends/metal/` | macOS Metal clear targets: offscreen RGBA readback or a CAMetalLayer attached to an NSView. Clear-only; no `Render_Interface` yet. See [API contracts](backends/metal/target.odin). |
 | `examples/minimal/` | Loads a document, clicks a button through an event listener, renders to a PPM image. |
 | `tests/` | The test suite (`odin test`), headless. |
 | `vendor/RmlUi/` | RmlUi 6.3 (git submodule). |
@@ -32,7 +32,7 @@ cd rml-ui-odin
 make               # builds rmlui/lib/librmlui_odin.a (RmlUi core + C shim)
 make test          # runs the test suite
 make run-example   # runs examples/minimal and writes build/minimal.ppm
-make check         # type-checks every package with -vet -strict-style
+make check         # type-checks platform-supported packages with -vet -strict-style
 ```
 
 `make` fetches the submodule if it is missing. Options, which can be combined:

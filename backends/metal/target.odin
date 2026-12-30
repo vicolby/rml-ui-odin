@@ -108,8 +108,9 @@ target_destroy :: proc(t: ^Target) {
 }
 
 // Clear with linear, unpremultiplied RGBA components in [0, 1]. Waits for GPU
-// completion before returning. View targets also schedule drawable presentation;
-// No_Drawable means the view is currently unavailable and the caller may retry.
+// completion before returning. Clear view targets on the main thread.
+// View targets also schedule drawable presentation; No_Drawable means the view
+// is currently unavailable and the caller may retry.
 target_clear :: proc(t: ^Target, rgba: [4]f64) -> Error {
 	if t.queue == nil {
 		return .Invalid_Argument

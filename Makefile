@@ -5,7 +5,7 @@
 #   make test         run the Odin test suite (headless)
 #   make example      build examples/minimal
 #   make run-example  build and run examples/minimal (headless)
-#   make check        type-check every Odin package with -vet -strict-style
+#   make check        type-check platform-supported Odin packages (see README.md)
 #
 # Options: FREETYPE=1 builds RmlUi's FreeType font engine (needs pkg-config
 # freetype2); DEBUG=1 builds with debug info and RmlUi debug assertions;
