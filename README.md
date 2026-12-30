@@ -16,6 +16,7 @@ Odin bindings for [RmlUi](https://github.com/mikke89/RmlUi), the C++ HTML/CSS us
 | `rmlui/` | The Odin package (`package rmlui`). `foreign.odin` holds every foreign declaration. |
 | `shim/rmlui_c.h`, `shim/rmlui_c.cpp` | The C API over RmlUi's C++ API that the Odin package calls. |
 | `backends/headless/` | `Software_Renderer` (a `Render_Interface`) and `Box_Font` (a `Font_Engine_Interface`). |
+| `backends/metal/` | macOS Metal clear targets: offscreen RGBA readback or a CAMetalLayer attached to an NSView. |
 | `examples/minimal/` | Loads a document, clicks a button through an event listener, renders to a PPM image. |
 | `tests/` | The test suite (`odin test`), headless. |
 | `vendor/RmlUi/` | RmlUi 6.3 (git submodule). |
@@ -184,6 +185,8 @@ and run the tests.
 renderer and the box font, and assert on layout, events and rendered pixels. Odin's tracking allocator checks every
 test for leaks. Tests run on one thread (`-define:ODIN_TEST_THREADS=1`) because RmlUi keeps global state. The
 FreeType font engine has its own test, which runs with `make test FREETYPE=1`.
+On macOS, an offscreen Metal test also checks every pixel after clearing a target; it skips with a message
+when no Metal device is available. Other platforms skip the Metal test without importing the backend.
 
 CI (`.github/workflows/ci.yml`) runs `make check`, `make test`, `make run-example` and `make test DEBUG=1` on Linux and
 macOS, and `make test FREETYPE=1` on Linux.
