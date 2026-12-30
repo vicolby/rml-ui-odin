@@ -958,7 +958,7 @@ test_coretext_atlas_reuses_uploaded_pages :: proc(t: ^testing.T) {
 		rml.context_render(ctx)
 		stats := coretext.font_engine_atlas_stats(&engine)
 		testing.expect(t, stats.pages <= 2, "sixty W bitmaps of at most 66 by 58 pixels fit within two 512px shelf-packed pages")
-		textured := 0
+		textured = 0
 		for draw in renderer.drawn {
 			if draw.texture == 0 {
 				continue
