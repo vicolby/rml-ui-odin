@@ -186,7 +186,9 @@ test_metal_render_unsupported_paths_do_not_crash :: proc(t: ^testing.T) {
 	testing.expect_value(t, texture, 0)
 	testing.expect_value(t, dimensions, rml.Vector2i{})
 	pixel := [4]u8{1, 2, 3, 4}
-	testing.expect_value(t, r.generate_texture(r.user_data, pixel[:], {1, 1}), 0)
+	generated := r.generate_texture(r.user_data, pixel[:], {1, 1})
+	testing.expect(t, generated != 0)
+	r.release_texture(r.user_data, generated)
 	r.release_texture(r.user_data, 99)
 	r.enable_scissor_region(r.user_data, true)
 	r.set_scissor_region(r.user_data, {})

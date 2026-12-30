@@ -1,7 +1,7 @@
 #+build darwin
 
 // A synchronous Metal render target (offscreen or view-backed) and a Render_Interface
-// that draws filled, untextured geometry into it.
+// that draws filled and textured geometry into it.
 package metal
 
 import NS "core:sys/darwin/Foundation"

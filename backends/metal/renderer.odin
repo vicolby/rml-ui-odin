@@ -17,6 +17,8 @@ import rml "../../rmlui"
 // 4 bytes colour, float2 tex_coord), so no vertex descriptor is needed. Pixel
 // coordinates (origin top left, y down) become clip space here. Colours are
 // premultiplied by RmlUi and written as is; the blend state does the compositing.
+// Textured draws multiply the colour by the texel: both are premultiplied, so the
+// product is too.
 @(private)
 SHADER_SOURCE :: `
 #include <metal_stdlib>
@@ -37,6 +39,7 @@ struct Uniforms {
 struct Fragment_Input {
 	float4 position [[position]];
 	float4 colour;
+	float2 tex_coord;
 };
 
 vertex Fragment_Input vertex_main(uint id [[vertex_id]],
@@ -51,6 +54,7 @@ vertex Fragment_Input vertex_main(uint id [[vertex_id]],
 	Fragment_Input out;
 	out.position = float4(q.x / u.viewport.x * 2.0 - q.w, q.w - q.y / u.viewport.y * 2.0, 0.0, q.w);
 	out.colour = float4(uchar4(v.colour)) / 255.0;
+	out.tex_coord = float2(v.tex_coord);
 	return out;
 }
 
@@ -60,11 +64,19 @@ vertex Fragment_Input vertex_fullscreen(uint id [[vertex_id]]) {
 	Fragment_Input out;
 	out.position = float4(p, 0.0, 1.0);
 	out.colour = float4(0.0);
+	out.tex_coord = float2(0.0);
 	return out;
 }
 
 fragment float4 fragment_main(Fragment_Input in [[stage_in]]) {
 	return in.colour;
+}
+
+// RmlUi tex coords are in [0, 1] with the origin at the top left, as in Metal.
+fragment float4 fragment_textured(Fragment_Input in [[stage_in]],
+                                  texture2d<float> image [[texture(0)]]) {
+	constexpr sampler image_sampler(filter::linear, address::clamp_to_edge);
+	return in.colour * image.sample(image_sampler, in.tex_coord);
 }
 `
 
@@ -120,15 +132,19 @@ Geometry :: struct {
 	index_count: int,
 }
 
-// A Render_Interface that draws untextured, vertex-coloured triangle meshes into a
-// Target. Pass &renderer.interface to rml.create_context.
+// A Render_Interface that draws vertex-coloured, optionally textured triangle meshes
+// into a Target. Pass &renderer.interface to rml.create_context.
 //
 // Supported: compile_geometry, render_geometry, release_geometry, the scissor region,
-// the clip mask (Set, Set_Inverse and Intersect, kept in a stencil buffer) and
-// set_transform. The geometry's texture handle and tex_coord are ignored. Textures
-// never load (load_texture and generate_texture return 0), and the layer, filter
-// and shader procedures are left nil. Those optional calls do nothing or return 0
-// through the bindings' defaults.
+// the clip mask (Set, Set_Inverse and Intersect, kept in a stencil buffer),
+// set_transform and textures (load_texture for PNG files, generate_texture and
+// release_texture). A non-zero texture handle is sampled at the vertex tex_coord with
+// linear filtering and clamp-to-edge addressing and multiplied by the vertex colour;
+// zero draws untextured. A handle that is not live draws nothing. Textures obey the
+// same scissor, clip mask and transform as untextured geometry. Textures RmlUi did not
+// release are released by renderer_destroy. The layer, filter and shader procedures
+// are left nil. Those optional calls do nothing or return 0 through the bindings'
+// defaults.
 //
 // Do not copy or modify a live Renderer. Calls are serial, on the thread that
 // drives the Target. The Target must outlive the Renderer.
@@ -136,6 +152,8 @@ Renderer :: struct {
 	using interface: rml.Render_Interface,
 	target:          ^Target,
 	pipeline:        ^MTL.RenderPipelineState,
+	// Same colour output as pipeline, with the fragment multiplied by a texture.
+	textured_pipeline: ^MTL.RenderPipelineState,
 	// Same shaders as pipeline without colour writes, to fill the clip mask.
 	mask_pipeline:   ^MTL.RenderPipelineState,
 	// Colourless full-target triangle that rewrites the whole clip mask.
@@ -145,7 +163,10 @@ Renderer :: struct {
 	state:           State,
 	allocator:       runtime.Allocator,
 	geometries:      map[rml.Compiled_Geometry_Handle]Geometry,
+	// Live textures. Handle values are never reused.
+	textures:        map[rml.Texture_Handle]^MTL.Texture,
 	next_handle:     uintptr,
+	next_texture:    uintptr,
 	// Count of render_geometry calls that drew since the last renderer_begin_frame.
 	draw_calls:      int,
 	// Present between renderer_begin_frame and renderer_end_frame.
@@ -170,6 +191,7 @@ renderer_init :: proc(r: ^Renderer, target: ^Target, allocator := context.alloca
 		return .Resource_Creation
 	}
 	r.geometries = make(map[rml.Compiled_Geometry_Handle]Geometry, allocator)
+	r.textures = make(map[rml.Texture_Handle]^MTL.Texture, allocator)
 	r.user_data = r
 	r.compile_geometry = compile_geometry
 	r.render_geometry = render_geometry
@@ -198,6 +220,10 @@ renderer_destroy :: proc(r: ^Renderer) {
 		release_buffers(g)
 	}
 	delete(r.geometries)
+	for _, texture in r.textures {
+		texture->release()
+	}
+	delete(r.textures)
 	release_gpu_objects(r)
 	r^ = {}
 }
@@ -297,10 +323,11 @@ create_gpu_objects :: proc(r: ^Renderer) -> bool {
 		return false
 	}
 	defer library->release()
-	r.pipeline = create_pipeline(device, library, NS.AT("vertex_main"), MTL.ColorWriteMasks_All)
-	r.mask_pipeline = create_pipeline(device, library, NS.AT("vertex_main"), {})
-	r.clear_pipeline = create_pipeline(device, library, NS.AT("vertex_fullscreen"), {})
-	if r.pipeline == nil || r.mask_pipeline == nil || r.clear_pipeline == nil {
+	r.pipeline = create_pipeline(device, library, NS.AT("vertex_main"), NS.AT("fragment_main"), MTL.ColorWriteMasks_All)
+	r.textured_pipeline = create_pipeline(device, library, NS.AT("vertex_main"), NS.AT("fragment_textured"), MTL.ColorWriteMasks_All)
+	r.mask_pipeline = create_pipeline(device, library, NS.AT("vertex_main"), NS.AT("fragment_main"), {})
+	r.clear_pipeline = create_pipeline(device, library, NS.AT("vertex_fullscreen"), NS.AT("fragment_main"), {})
+	if r.pipeline == nil || r.textured_pipeline == nil || r.mask_pipeline == nil || r.clear_pipeline == nil {
 		return false
 	}
 
@@ -354,13 +381,14 @@ release_gpu_objects :: proc(r: ^Renderer) {
 	r.stencil->release()
 	r.clear_pipeline->release()
 	r.mask_pipeline->release()
+	r.textured_pipeline->release()
 	r.pipeline->release()
 }
 
 @(private)
-create_pipeline :: proc(device: ^MTL.Device, library: ^MTL.Library, vertex_name: ^NS.String, write_mask: MTL.ColorWriteMasks) -> ^MTL.RenderPipelineState {
+create_pipeline :: proc(device: ^MTL.Device, library: ^MTL.Library, vertex_name, fragment_name: ^NS.String, write_mask: MTL.ColorWriteMasks) -> ^MTL.RenderPipelineState {
 	vertex_function := library->newFunctionWithName(vertex_name)
-	fragment_function := library->newFunctionWithName(NS.AT("fragment_main"))
+	fragment_function := library->newFunctionWithName(fragment_name)
 	defer vertex_function->release()
 	defer fragment_function->release()
 	if vertex_function == nil || fragment_function == nil {
@@ -430,14 +458,26 @@ release_geometry :: proc(user_data: rawptr, geometry: rml.Compiled_Geometry_Hand
 render_geometry :: proc(user_data: rawptr, geometry: rml.Compiled_Geometry_Handle, translation: rml.Vector2f, texture: rml.Texture_Handle) {
 	r := (^Renderer)(user_data)
 	g, ok := r.geometries[geometry]
-	if !ok || r.encoder == nil || g.index_count == 0 || !apply_scissor(r) {
+	if !ok || r.encoder == nil || g.index_count == 0 {
+		return
+	}
+	pipeline := r.pipeline
+	if texture != 0 {
+		image, live := r.textures[texture]
+		if !live {
+			return
+		}
+		pipeline = r.textured_pipeline
+		r.encoder->setFragmentTexture(image, 0)
+	}
+	if !apply_scissor(r) {
 		return
 	}
 	r.draw_calls += 1
 	if r.state.mask_enabled {
-		set_stencil(r, r.pipeline, .Test, r.state.mask_value)
+		set_stencil(r, pipeline, .Test, r.state.mask_value)
 	} else {
-		set_stencil(r, r.pipeline, .Ignore, 0)
+		set_stencil(r, pipeline, .Ignore, 0)
 	}
 	draw_geometry(r, g, translation)
 }
@@ -460,20 +500,6 @@ set_stencil :: proc(r: ^Renderer, pipeline: ^MTL.RenderPipelineState, mode: Sten
 	r.encoder->setDepthStencilState(r.stencil_states[mode])
 	r.encoder->setStencilReferenceValue(reference)
 }
-
-// No image decoder yet: image elements render as untextured boxes.
-@(private)
-load_texture :: proc(user_data: rawptr, source: string) -> (rml.Texture_Handle, rml.Vector2i) {
-	return 0, {}
-}
-
-@(private)
-generate_texture :: proc(user_data: rawptr, source: []u8, dimensions: rml.Vector2i) -> rml.Texture_Handle {
-	return 0
-}
-
-@(private)
-release_texture :: proc(user_data: rawptr, texture: rml.Texture_Handle) {}
 
 @(private)
 enable_scissor_region :: proc(user_data: rawptr, enable: bool) {
