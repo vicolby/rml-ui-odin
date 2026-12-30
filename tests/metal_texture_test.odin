@@ -22,12 +22,6 @@ TEX_WIDTH :: 32
 TEX_HEIGHT :: 24
 TEX_CLEAR :: [4]u8{16, 32, 48, 255}
 
-// Premultiplied texel values are given in the order of rows, top to bottom.
-Texels :: struct {
-	size:   rml.Vector2i,
-	pixels: [][4]u8,
-}
-
 // A quad over [x0, x1) x [y0, y1) whose tex coords span the whole texture, so that the
 // texture's top left texel lands at the quad's top left corner.
 compile_textured_quad :: proc(r: ^metal.Renderer, x0, y0, x1, y1: f32, colour: [4]u8) -> rml.Compiled_Geometry_Handle {
@@ -43,18 +37,6 @@ compile_textured_quad :: proc(r: ^metal.Renderer, x0, y0, x1, y1: f32, colour: [
 
 generate :: proc(r: ^metal.Renderer, texels: [][4]u8, width, height: i32) -> rml.Texture_Handle {
 	return r.generate_texture(r.user_data, mem.slice_data_cast([]u8, texels), {width, height})
-}
-
-// Draws one frame with draw and reads it back.
-render_frame :: proc(t: ^testing.T, target: ^metal.Target, r: ^metal.Renderer, pixels: [][4]u8, draw: proc(r: ^metal.Renderer)) -> bool {
-	if !testing.expect_value(t, metal.renderer_begin_frame(r, {16.0 / 255, 32.0 / 255, 48.0 / 255, 1}), metal.Error.None) {
-		return false
-	}
-	draw(r)
-	if !testing.expect_value(t, metal.renderer_end_frame(r), metal.Error.None) {
-		return false
-	}
-	return testing.expect_value(t, metal.target_read_pixels(target, pixels), metal.Error.None)
 }
 
 // A 4x4 opaque texture whose texels are all different.

@@ -31,6 +31,11 @@ load_texture :: proc(user_data: rawptr, source: string) -> (rml.Texture_Handle, 
 	if read_err != nil {
 		return 0, {}
 	}
+	header, header_err := png.load_from_bytes(file, {.return_header})
+	defer image.destroy(header)
+	if header_err != nil || header.width <= 0 || header.height <= 0 || header.width > MAX_TEXTURE_SIZE || header.height > MAX_TEXTURE_SIZE {
+		return 0, {}
+	}
 	// The loader premultiplies, adds an opaque alpha channel where there is none, and
 	// expands grayscale and palettes to RGBA.
 	img, err := png.load_from_bytes(file, {.alpha_add_if_missing, .alpha_premultiply})
@@ -44,6 +49,8 @@ load_texture :: proc(user_data: rawptr, source: string) -> (rml.Texture_Handle, 
 		return 0, {}
 	}
 	pixels := img.pixels[:]
+	narrow: []u8
+	defer delete(narrow)
 	switch img.depth {
 	case 8:
 		if len(pixels) != img.width * img.height * 4 {
@@ -55,8 +62,7 @@ load_texture :: proc(user_data: rawptr, source: string) -> (rml.Texture_Handle, 
 			return 0, {}
 		}
 		samples := mem.slice_data_cast([]u16, pixels)
-		narrow := make([]u8, len(samples), context.allocator)
-		defer delete(narrow)
+		narrow = make([]u8, len(samples), context.allocator)
 		for sample, i in samples {
 			narrow[i] = u8(sample >> 8)
 		}
