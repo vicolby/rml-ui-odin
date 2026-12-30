@@ -31,6 +31,7 @@ struct Vertex {
 struct Uniforms {
 	float2 viewport;
 	float2 translation;
+	float4x4 transform;
 };
 
 struct Fragment_Input {
@@ -43,9 +44,22 @@ vertex Fragment_Input vertex_main(uint id [[vertex_id]],
                                   constant Uniforms &u [[buffer(1)]]) {
 	Vertex v = vertices[id];
 	float2 p = float2(v.position) + u.translation;
+	// RmlUi's transform maps translated pixel positions to pixel positions. The pixel
+	// to clip space step is affine, so applying it to the homogeneous result keeps
+	// perspective transforms correct: x_clip = 2 x / width - w, y_clip = w - 2 y / height.
+	float4 q = u.transform * float4(p, 0.0, 1.0);
 	Fragment_Input out;
-	out.position = float4(p.x / u.viewport.x * 2.0 - 1.0, 1.0 - p.y / u.viewport.y * 2.0, 0.0, 1.0);
+	out.position = float4(q.x / u.viewport.x * 2.0 - q.w, q.w - q.y / u.viewport.y * 2.0, 0.0, q.w);
 	out.colour = float4(uchar4(v.colour)) / 255.0;
+	return out;
+}
+
+// One oversized triangle that covers the whole target, to rewrite the stencil buffer.
+vertex Fragment_Input vertex_fullscreen(uint id [[vertex_id]]) {
+	float2 p = float2((id << 1) & 2, id & 2) * 2.0 - 1.0;
+	Fragment_Input out;
+	out.position = float4(p, 0.0, 1.0);
+	out.colour = float4(0.0);
 	return out;
 }
 
@@ -60,7 +74,44 @@ fragment float4 fragment_main(Fragment_Input in [[stage_in]]) {
 Uniforms :: struct {
 	viewport:    [2]f32,
 	translation: [2]f32,
+	transform:   rml.Matrix4f,
 }
+
+// Matches the MSL struct: two float2 then a float4x4 at offset 16.
+#assert(size_of(Uniforms) == 80 && offset_of(Uniforms, transform) == 16)
+
+// How a draw treats the stencil buffer, which holds the clip mask.
+@(private)
+Stencil_Mode :: enum {
+	// Mask disabled: every pixel passes and the buffer is untouched.
+	Ignore,
+	// Mask enabled: pixels pass where the buffer equals the reference value.
+	Test,
+	// Mask write: every covered pixel takes the reference value.
+	Write,
+	// Intersect: pixels equal to the reference value are incremented.
+	Increment,
+	// Rebase a saturated mask: clear pixels outside it, then retain only bit zero.
+	Keep_Inside,
+	Reduce,
+}
+
+// The per-frame render state RmlUi drives through the Render_Interface. It has
+// exactly one home, here, and renderer_begin_frame resets it to RmlUi's defaults.
+@(private)
+State :: struct {
+	scissor_enabled:     bool,
+	// RmlUi pixels, origin top left; p1 exclusive. Clamped when applied.
+	scissor:             rml.Rectanglei,
+	mask_enabled:        bool,
+	// The stencil value that lies inside the clip mask. Intersect raises it by one.
+	mask_value:          u32,
+	transform:           rml.Matrix4f,
+}
+
+// Rebase the current mask before an intersection would saturate the stencil.
+@(private)
+STENCIL_MAX :: 255
 
 @(private)
 Geometry :: struct {
@@ -72,11 +123,12 @@ Geometry :: struct {
 // A Render_Interface that draws untextured, vertex-coloured triangle meshes into a
 // Target. Pass &renderer.interface to rml.create_context.
 //
-// Supported: compile_geometry, render_geometry, release_geometry. The geometry's
-// texture handle and tex_coord are ignored. Textures never load (load_texture and
-// generate_texture return 0), scissor regions are accepted but not applied, and the
-// optional clip mask, transform, layer, filter and shader procedures are left nil.
-// Those optional calls do nothing or return 0 through the bindings' defaults.
+// Supported: compile_geometry, render_geometry, release_geometry, the scissor region,
+// the clip mask (Set, Set_Inverse and Intersect, kept in a stencil buffer) and
+// set_transform. The geometry's texture handle and tex_coord are ignored. Textures
+// never load (load_texture and generate_texture return 0), and the layer, filter
+// and shader procedures are left nil. Those optional calls do nothing or return 0
+// through the bindings' defaults.
 //
 // Do not copy or modify a live Renderer. Calls are serial, on the thread that
 // drives the Target. The Target must outlive the Renderer.
@@ -84,6 +136,13 @@ Renderer :: struct {
 	using interface: rml.Render_Interface,
 	target:          ^Target,
 	pipeline:        ^MTL.RenderPipelineState,
+	// Same shaders as pipeline without colour writes, to fill the clip mask.
+	mask_pipeline:   ^MTL.RenderPipelineState,
+	// Colourless full-target triangle that rewrites the whole clip mask.
+	clear_pipeline:  ^MTL.RenderPipelineState,
+	stencil:         ^MTL.Texture,
+	stencil_states:  [Stencil_Mode]^MTL.DepthStencilState,
+	state:           State,
 	allocator:       runtime.Allocator,
 	geometries:      map[rml.Compiled_Geometry_Handle]Geometry,
 	next_handle:     uintptr,
@@ -95,7 +154,7 @@ Renderer :: struct {
 	drawable:        ^CA.MetalDrawable,
 }
 
-// Builds the pipeline for a target that is already initialised. On failure the
+// Creates GPU resources for a target that is already initialised. On failure the
 // renderer is zeroed and nothing leaks.
 renderer_init :: proc(r: ^Renderer, target: ^Target, allocator := context.allocator) -> Error {
 	r^ = {}
@@ -105,8 +164,8 @@ renderer_init :: proc(r: ^Renderer, target: ^Target, allocator := context.alloca
 	NS.scoped_autoreleasepool()
 	r.target = target
 	r.allocator = allocator
-	r.pipeline = create_pipeline(target.device)
-	if r.pipeline == nil {
+	if !create_gpu_objects(r) {
+		release_gpu_objects(r)
 		r^ = {}
 		return .Resource_Creation
 	}
@@ -120,10 +179,13 @@ renderer_init :: proc(r: ^Renderer, target: ^Target, allocator := context.alloca
 	r.release_texture = release_texture
 	r.enable_scissor_region = enable_scissor_region
 	r.set_scissor_region = set_scissor_region
+	r.enable_clip_mask = enable_clip_mask
+	r.render_to_clip_mask = render_to_clip_mask
+	r.set_transform = set_transform
 	return .None
 }
 
-// Releases the pipeline and every geometry RmlUi did not release, and abandons an
+// Releases GPU resources and every geometry RmlUi did not release, and abandons an
 // unfinished frame. Call after rml.shutdown. Safe on a zero-valued renderer.
 renderer_destroy :: proc(r: ^Renderer) {
 	if r.encoder != nil {
@@ -136,7 +198,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 		release_buffers(g)
 	}
 	delete(r.geometries)
-	r.pipeline->release()
+	release_gpu_objects(r)
 	r^ = {}
 }
 
@@ -174,11 +236,15 @@ renderer_begin_frame :: proc(r: ^Renderer, rgba: [4]f64) -> Error {
 	if command == nil {
 		return .Resource_Creation
 	}
+	stencil := pass->stencilAttachment()
+	stencil->setTexture(r.stencil)
+	stencil->setLoadAction(.Clear)
+	stencil->setStoreAction(.DontCare)
+	stencil->setClearStencil(0)
 	encoder := command->renderCommandEncoderWithDescriptor(pass)
 	if encoder == nil {
 		return .Resource_Creation
 	}
-	encoder->setRenderPipelineState(r.pipeline)
 	encoder->setCullMode(.None)
 	encoder->setViewport({0, 0, f64(t.width), f64(t.height), 0, 1})
 	// Objects from the pool above must outlive the call.
@@ -189,6 +255,9 @@ renderer_begin_frame :: proc(r: ^Renderer, rgba: [4]f64) -> Error {
 	}
 	r.command, r.encoder, r.drawable = command, encoder, drawable
 	r.draw_calls = 0
+	r.state = {
+		transform = IDENTITY,
+	}
 	return .None
 }
 
@@ -214,15 +283,83 @@ renderer_end_frame :: proc(r: ^Renderer) -> Error {
 }
 
 @(private)
-create_pipeline :: proc(device: ^MTL.Device) -> ^MTL.RenderPipelineState {
+IDENTITY :: rml.Matrix4f(1)
+
+// Creates the pipelines, the stencil texture and the stencil states. On failure some
+// may already exist; release_gpu_objects handles any mix.
+@(private)
+create_gpu_objects :: proc(r: ^Renderer) -> bool {
+	device := r.target.device
 	options := MTL.CompileOptions.alloc()->init()
 	defer options->release()
 	library, _ := device->newLibraryWithSource(NS.AT(SHADER_SOURCE), options)
 	if library == nil {
-		return nil
+		return false
 	}
 	defer library->release()
-	vertex_function := library->newFunctionWithName(NS.AT("vertex_main"))
+	r.pipeline = create_pipeline(device, library, NS.AT("vertex_main"), MTL.ColorWriteMasks_All)
+	r.mask_pipeline = create_pipeline(device, library, NS.AT("vertex_main"), {})
+	r.clear_pipeline = create_pipeline(device, library, NS.AT("vertex_fullscreen"), {})
+	if r.pipeline == nil || r.mask_pipeline == nil || r.clear_pipeline == nil {
+		return false
+	}
+
+	desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.Stencil8, NS.UInteger(r.target.width), NS.UInteger(r.target.height), false)
+	desc->setStorageMode(.Private)
+	desc->setUsage({.RenderTarget})
+	r.stencil = device->newTextureWithDescriptor(desc)
+	if r.stencil == nil {
+		return false
+	}
+
+	operations := [Stencil_Mode]struct {
+		compare:   MTL.CompareFunction,
+		operation: MTL.StencilOperation,
+	} {
+		.Ignore    = {.Always, .Keep},
+		.Test      = {.Equal, .Keep},
+		.Write     = {.Always, .Replace},
+		.Increment = {.Equal, .IncrementClamp},
+		.Keep_Inside = {.Equal, .Keep},
+		.Reduce = {.Always, .Zero},
+	}
+	for mode in Stencil_Mode {
+		stencil := MTL.StencilDescriptor.alloc()->init()
+		defer stencil->release()
+		stencil->setStencilCompareFunction(operations[mode].compare)
+		stencil->setDepthStencilPassOperation(operations[mode].operation)
+		if mode == .Keep_Inside {
+			stencil->setStencilFailureOperation(.Zero)
+		} else if mode == .Reduce {
+			stencil->setWriteMask(STENCIL_MAX - 1)
+		}
+		state := MTL.DepthStencilDescriptor.alloc()->init()
+		defer state->release()
+		// Both faces, because triangle winding is not defined by RmlUi.
+		state->setFrontFaceStencil(stencil)
+		state->setBackFaceStencil(stencil)
+		r.stencil_states[mode] = device->newDepthStencilStateWithDescriptor(state)
+		if r.stencil_states[mode] == nil {
+			return false
+		}
+	}
+	return true
+}
+
+@(private)
+release_gpu_objects :: proc(r: ^Renderer) {
+	for state in r.stencil_states {
+		state->release()
+	}
+	r.stencil->release()
+	r.clear_pipeline->release()
+	r.mask_pipeline->release()
+	r.pipeline->release()
+}
+
+@(private)
+create_pipeline :: proc(device: ^MTL.Device, library: ^MTL.Library, vertex_name: ^NS.String, write_mask: MTL.ColorWriteMasks) -> ^MTL.RenderPipelineState {
+	vertex_function := library->newFunctionWithName(vertex_name)
 	fragment_function := library->newFunctionWithName(NS.AT("fragment_main"))
 	defer vertex_function->release()
 	defer fragment_function->release()
@@ -233,8 +370,10 @@ create_pipeline :: proc(device: ^MTL.Device) -> ^MTL.RenderPipelineState {
 	defer desc->release()
 	desc->setVertexFunction(vertex_function)
 	desc->setFragmentFunction(fragment_function)
+	desc->setStencilAttachmentPixelFormat(.Stencil8)
 	attachment := desc->colorAttachments()->object(0)
 	attachment->setPixelFormat(.BGRA8Unorm)
+	attachment->setWriteMask(write_mask)
 	// Premultiplied "source over", the same as the headless renderer's blend.
 	attachment->setBlendingEnabled(true)
 	attachment->setSourceRGBBlendFactor(.One)
@@ -291,17 +430,35 @@ release_geometry :: proc(user_data: rawptr, geometry: rml.Compiled_Geometry_Hand
 render_geometry :: proc(user_data: rawptr, geometry: rml.Compiled_Geometry_Handle, translation: rml.Vector2f, texture: rml.Texture_Handle) {
 	r := (^Renderer)(user_data)
 	g, ok := r.geometries[geometry]
-	if !ok || r.encoder == nil || g.index_count == 0 {
+	if !ok || r.encoder == nil || g.index_count == 0 || !apply_scissor(r) {
 		return
 	}
 	r.draw_calls += 1
+	if r.state.mask_enabled {
+		set_stencil(r, r.pipeline, .Test, r.state.mask_value)
+	} else {
+		set_stencil(r, r.pipeline, .Ignore, 0)
+	}
+	draw_geometry(r, g, translation)
+}
+
+@(private)
+draw_geometry :: proc(r: ^Renderer, g: Geometry, translation: rml.Vector2f) {
 	uniforms := Uniforms {
 		viewport    = {f32(r.target.width), f32(r.target.height)},
 		translation = translation,
+		transform   = r.state.transform,
 	}
 	r.encoder->setVertexBuffer(g.vertices, 0, 0)
 	r.encoder->setVertexBytes(mem.ptr_to_bytes(&uniforms), 1)
 	r.encoder->drawIndexedPrimitives(.Triangle, NS.UInteger(g.index_count), .UInt32, g.indices, 0)
+}
+
+@(private)
+set_stencil :: proc(r: ^Renderer, pipeline: ^MTL.RenderPipelineState, mode: Stencil_Mode, reference: u32) {
+	r.encoder->setRenderPipelineState(pipeline)
+	r.encoder->setDepthStencilState(r.stencil_states[mode])
+	r.encoder->setStencilReferenceValue(reference)
 }
 
 // No image decoder yet: image elements render as untextured boxes.
@@ -318,9 +475,93 @@ generate_texture :: proc(user_data: rawptr, source: []u8, dimensions: rml.Vector
 @(private)
 release_texture :: proc(user_data: rawptr, texture: rml.Texture_Handle) {}
 
-// Scissoring is outside this slice: geometry is drawn unclipped.
 @(private)
-enable_scissor_region :: proc(user_data: rawptr, enable: bool) {}
+enable_scissor_region :: proc(user_data: rawptr, enable: bool) {
+	(^Renderer)(user_data).state.scissor_enabled = enable
+}
 
 @(private)
-set_scissor_region :: proc(user_data: rawptr, region: rml.Rectanglei) {}
+set_scissor_region :: proc(user_data: rawptr, region: rml.Rectanglei) {
+	(^Renderer)(user_data).state.scissor = region
+}
+
+// Sets the encoder's scissor rectangle from the state, clamped to the target so that
+// Metal never sees a rectangle outside it. Returns false when nothing can be drawn
+// because the region is empty or lies entirely outside the target.
+@(private)
+apply_scissor :: proc(r: ^Renderer) -> bool {
+	x0, y0, x1, y1 := 0, 0, r.target.width, r.target.height
+	if r.state.scissor_enabled {
+		p0, p1 := r.state.scissor.p0, r.state.scissor.p1
+		x0, y0 = clamp(int(p0.x), x0, x1), clamp(int(p0.y), y0, y1)
+		x1, y1 = clamp(int(p1.x), x0, x1), clamp(int(p1.y), y0, y1)
+	}
+	if x1 <= x0 || y1 <= y0 {
+		return false
+	}
+	r.encoder->setScissorRect({NS.UInteger(x0), NS.UInteger(y0), NS.UInteger(x1 - x0), NS.UInteger(y1 - y0)})
+	return true
+}
+
+@(private)
+enable_clip_mask :: proc(user_data: rawptr, enable: bool) {
+	(^Renderer)(user_data).state.mask_enabled = enable
+}
+
+// Set and Set_Inverse start from a fully rewritten mask: inside is stencil value 1 for
+// Set and 0 for Set_Inverse, whose outside is 1, so both test for 1. Intersect adds one
+// to the stencil value inside both the old mask and the geometry, which becomes the
+// new value to test for. The geometry is drawn with the current transform.
+// Masks cover the full target regardless of scissor: RmlUi caches them independently
+// of scissor changes. Only content draws apply the scissor region.
+@(private)
+render_to_clip_mask :: proc(user_data: rawptr, operation: rml.Clip_Mask_Operation, geometry: rml.Compiled_Geometry_Handle, translation: rml.Vector2f) {
+	r := (^Renderer)(user_data)
+	g, ok := r.geometries[geometry]
+	if !ok || r.encoder == nil {
+		return
+	}
+	mode: Stencil_Mode = .Write
+	write_value: u32 = 1
+	switch operation {
+	case .Set, .Set_Inverse:
+		clear_mask(r, 0 if operation == .Set else 1)
+		r.state.mask_value = 1
+		write_value = 1 if operation == .Set else 0
+	case .Intersect:
+		if r.state.mask_value >= STENCIL_MAX {
+			// Preserve precisely the current mask as value 1, making room for more
+			// intersections. Clear older values before retaining the low bit so
+			// previously excluded pixels cannot become part of the mask again.
+			r.encoder->setScissorRect({0, 0, NS.UInteger(r.target.width), NS.UInteger(r.target.height)})
+			set_stencil(r, r.clear_pipeline, .Keep_Inside, STENCIL_MAX)
+			r.encoder->drawPrimitives(.Triangle, 0, 3)
+			set_stencil(r, r.clear_pipeline, .Reduce, 0)
+			r.encoder->drawPrimitives(.Triangle, 0, 3)
+			r.state.mask_value = 1
+		}
+		mode = .Increment
+		write_value = r.state.mask_value
+		r.state.mask_value += 1
+	}
+	if g.index_count == 0 {
+		return
+	}
+	r.encoder->setScissorRect({0, 0, NS.UInteger(r.target.width), NS.UInteger(r.target.height)})
+	set_stencil(r, r.mask_pipeline, mode, write_value)
+	draw_geometry(r, g, translation)
+}
+
+// Writes value into the whole mask, ignoring the scissor region.
+@(private)
+clear_mask :: proc(r: ^Renderer, value: u32) {
+	r.encoder->setScissorRect({0, 0, NS.UInteger(r.target.width), NS.UInteger(r.target.height)})
+	set_stencil(r, r.clear_pipeline, .Write, value)
+	r.encoder->drawPrimitives(.Triangle, 0, 3)
+}
+
+// nil is the identity. RmlUi's matrix is column-major, as are Odin matrices and MSL's.
+@(private)
+set_transform :: proc(user_data: rawptr, transform: ^rml.Matrix4f) {
+	(^Renderer)(user_data).state.transform = IDENTITY if transform == nil else transform^
+}

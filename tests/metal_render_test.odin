@@ -173,7 +173,8 @@ test_metal_render_unsupported_paths_do_not_crash :: proc(t: ^testing.T) {
 	}
 	defer metal_teardown(&target, &r)
 
-	// Drawing outside a frame, empty and invalid meshes, textures and scissoring.
+	// Drawing outside a frame, empty and invalid meshes, textures, scissoring, clip masks
+	// and transforms outside a frame.
 	rect := compile_rect(&r, 0, 0, 4, 4, {255, 255, 255, 255})
 	r.render_geometry(r.user_data, rect, {}, 0)
 	testing.expect_value(t, r.draw_calls, 0)
@@ -190,7 +191,12 @@ test_metal_render_unsupported_paths_do_not_crash :: proc(t: ^testing.T) {
 	r.enable_scissor_region(r.user_data, true)
 	r.set_scissor_region(r.user_data, {})
 	r.enable_scissor_region(r.user_data, false)
-	testing.expect(t, r.render_to_clip_mask == nil && r.set_transform == nil && r.push_layer == nil && r.compile_shader == nil)
+	r.enable_clip_mask(r.user_data, true)
+	r.render_to_clip_mask(r.user_data, .Set, rect, {})
+	r.render_to_clip_mask(r.user_data, .Intersect, 12345, {})
+	r.set_transform(r.user_data, nil)
+	// Layers, filters and shaders are not supported: the procedures stay nil.
+	testing.expect(t, r.push_layer == nil && r.compile_filter == nil && r.compile_shader == nil)
 
 	// Frame calls out of order are rejected.
 	testing.expect_value(t, metal.renderer_end_frame(&r), metal.Error.Invalid_Argument)
