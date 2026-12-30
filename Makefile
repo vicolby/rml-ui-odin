@@ -112,6 +112,7 @@ check:
 	$(ODIN) check backends/headless $(ODIN_FLAGS) -no-entry-point
 ifeq ($(shell uname -s),Darwin)
 	$(ODIN) check backends/metal $(ODIN_FLAGS) -no-entry-point
+	$(ODIN) check backends/coretext $(ODIN_FLAGS) -no-entry-point
 endif
 	$(ODIN) check examples/minimal $(ODIN_FLAGS)
 	$(ODIN) check tests $(ODIN_FLAGS) -no-entry-point

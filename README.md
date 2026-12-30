@@ -17,8 +17,10 @@ Odin bindings for [RmlUi](https://github.com/mikke89/RmlUi), the C++ HTML/CSS us
 | `shim/rmlui_c.h`, `shim/rmlui_c.cpp` | The C API over RmlUi's C++ API that the Odin package calls. |
 | `backends/headless/` | `Software_Renderer` (a `Render_Interface`) and `Box_Font` (a `Font_Engine_Interface`). |
 | `backends/metal/` | macOS Metal backend: an offscreen RGBA-readback or CAMetalLayer-backed target, and a `Render_Interface` that draws filled geometry with premultiplied-alpha blending, honouring scissor regions, clip masks (stencil, for `border-radius` clipping) and transforms, and draws textured geometry (PNG images via `<img>` and `decorator: image(...)`, or `generate_texture`) with linear filtering. Layers, filters, shaders and text are not implemented yet. See [target](backends/metal/target.odin) and [renderer](backends/metal/renderer.odin) contracts. |
+| `backends/coretext/` | macOS CoreText font engine (a `Font_Engine_Interface`): loads fonts from files and memory without registering them system-wide, resolves faces by family, style and weight, and reports metrics and kerned string widths in whole pixels. `generate_string` draws nothing yet (glyph drawing with an atlas is the next slice). See [font_engine](backends/coretext/font_engine.odin). |
 | `examples/minimal/` | Loads a document, clicks a button through an event listener, renders to a PPM image. |
 | `tests/` | The test suite (`odin test`), headless. |
+| `tests/fonts/` | `RmlTestSans-Regular.ttf`, a 1.4 KB font generated for the CoreText tests (CC0, public domain): boxy glyphs with exact metrics, advances and one kerning pair. |
 | `vendor/RmlUi/` | RmlUi 6.3 (git submodule). |
 
 ## Building
