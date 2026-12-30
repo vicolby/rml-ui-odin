@@ -2,6 +2,7 @@
 
 package tests
 
+import "core:fmt"
 import "core:os"
 import "core:testing"
 
@@ -657,4 +658,112 @@ test_coretext_text_geometry_through_rmlui :: proc(t: ^testing.T) {
 	testing.expect_value(t, coretext.font_engine_atlas_stats(&engine).pages, 1)
 	testing.expect_value(t, renderer.generated_textures, 2)
 	testing.expect(t, len(renderer.drawn) > 0)
+}
+
+@(test)
+test_coretext_atlas_reuses_uploaded_pages :: proc(t: ^testing.T) {
+	engine: coretext.Font_Engine
+	coretext.font_engine_init(&engine)
+	defer coretext.font_engine_destroy(&engine)
+	renderer: Capture_Renderer
+	capture_renderer_init(&renderer)
+	defer capture_renderer_destroy(&renderer)
+	system := rml.System_Interface{}
+	rml.set_system_interface(&system)
+	rml.set_font_engine_interface(&engine.interface)
+	if !testing.expect(t, rml.initialise()) {
+		return
+	}
+	defer rml.shutdown()
+	ctx := rml.create_context("test", {WIDTH, HEIGHT}, &renderer.interface)
+	if !testing.expect(t, ctx != nil) || !testing.expect(t, rml.load_font_face(TEST_FONT)) {
+		return
+	}
+	document := rml.context_load_document_from_memory(ctx, `<rml><head><style>
+		body { font-family: "RmlTest Sans"; font-size: 40px; }
+	</style></head><body><div id="old">W</div><div id="new">W</div></body></rml>`)
+	if !testing.expect(t, document != nil) {
+		return
+	}
+	rml.document_show(document)
+	rml.context_update(ctx)
+	rml.context_render(ctx)
+	testing.expect_value(t, renderer.generated_textures, 1)
+	if !testing.expect_value(t, len(renderer.textures), 1) {
+		return
+	}
+	initial_pixels: []u8
+	initial_texture: rml.Texture_Handle
+	for texture, pixels in renderer.textures {
+		initial_texture = texture
+		initial_pixels = slice_clone(pixels)
+	}
+	defer delete(initial_pixels)
+	initial_coverage := 0
+	for i := 3; i < len(initial_pixels); i += 4 {
+		initial_coverage += int(initial_pixels[i] != 0)
+	}
+	testing.expect(t, initial_coverage == 32 * 28, "RmlTest Sans W has an 800 by 700 unit box at 1000 units per em")
+
+	text := by_id(document, "new")
+	rml.element_set_inner_rml(text, "A")
+	rml.context_update(ctx)
+	rml.context_render(ctx)
+	testing.expect(t, coretext.font_engine_atlas_stats(&engine).pages == 1, "a new glyph after upload fits on the existing page")
+	testing.expect_value(t, renderer.released_textures, 1)
+	testing.expect_value(t, renderer.generated_textures, 2)
+	testing.expect_value(t, len(renderer.textures), 1)
+	_, old_texture_alive := renderer.textures[initial_texture]
+	testing.expect(t, !old_texture_alive)
+	for _, pixels in renderer.textures {
+		coverage := 0
+		preserved := true
+		for i := 3; i < len(pixels); i += 4 {
+			coverage += int(pixels[i] != 0)
+			if initial_pixels[i] != 0 {
+				for channel in 0 ..< 4 {
+					preserved = preserved && pixels[i - 3 + channel] == initial_pixels[i - 3 + channel]
+				}
+			}
+		}
+		testing.expect(t, preserved, "re-upload preserves the previously rendered W pixels")
+		testing.expect(t, coverage == (32 + 24) * 28, "RmlTest Sans W and A boxes are 800 and 600 by 700 units at 40px")
+	}
+
+	clear(&renderer.drawn)
+	rml.context_update(ctx)
+	rml.context_render(ctx)
+	testing.expect_value(t, renderer.generated_textures, 2)
+	textured := 0
+	for draw in renderer.drawn {
+		if draw.texture == 0 {
+			continue
+		}
+		textured += 1
+		_, alive := renderer.textures[draw.texture]
+		testing.expect(t, alive && draw.texture != initial_texture, "both text elements use the current texture after invalidation")
+		testing.expect_value(t, len(renderer.geometries[draw.geometry]), 4)
+	}
+	testing.expect_value(t, textured, 2)
+
+	rml.element_set_inner_rml(text, "W")
+	for size in 20 ..< 80 {
+		font_size := fmt.tprintf("%dpx", size)
+		testing.expect(t, rml.element_set_property(text, "font-size", font_size))
+		clear(&renderer.drawn)
+		rml.context_update(ctx)
+		rml.context_render(ctx)
+		stats := coretext.font_engine_atlas_stats(&engine)
+		testing.expect(t, stats.pages <= 2, "sixty W bitmaps of at most 66 by 58 pixels fit within two 512px shelf-packed pages")
+		textured := 0
+		for draw in renderer.drawn {
+			if draw.texture == 0 {
+				continue
+			}
+			textured += 1
+			testing.expect_value(t, len(renderer.geometries[draw.geometry]), 4)
+		}
+		testing.expect_value(t, textured, 2)
+	}
+	testing.expect_value(t, coretext.font_engine_atlas_stats(&engine).glyphs, 61)
 }

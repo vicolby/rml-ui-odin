@@ -17,11 +17,11 @@ bitmaps and shelf-packed into fixed-size atlas pages. One atlas serves every fac
 a glyph is cached by (font, glyph id), and a font is a CTFont at one pixel size, so two faces
 or sizes never share a cached bitmap.
 
-Atlas pages are never resized. RmlUi turns a page into a texture through a Texture_Source the
-first time geometry uses it; from then on the page is sealed (its pixels must match the
-texture), and glyphs that do not fit the open page go to a new page. A string can therefore
-produce one mesh per page it touches. A sealed page is uploaded again from its CPU pixels
-when RmlUi released its textures, so the texture content never changes under live geometry.
+Atlas pages are never resized. RmlUi turns a page into a texture through a Texture_Source.
+Glyphs keep filling the current page after upload; adding glyphs releases its textures through
+the source, so RmlUi uploads the updated pixels and rebuilds affected text geometry. A new
+page is opened only when shelf packing cannot fit the next glyph. A string produces one mesh
+per page it touches. CPU pixels stay available for subsequent uploads.
 
 Coverage is rasterized in white, so a premultiplied pixel is (a, a, a, a) and RmlUi's vertex
 colour tints it. Colour glyphs (emoji) keep their own colours and are drawn with white at the
@@ -58,7 +58,7 @@ Atlas_Page :: struct {
 	pixels: []u8, // ATLAS_SIZE * ATLAS_SIZE RGBA8, premultiplied, rows top to bottom.
 	pen:    [2]int, // Next free pixel on the current shelf.
 	shelf:  int, // Height of the current shelf.
-	sealed: bool,
+	uploaded: bool,
 }
 
 @(private)
@@ -102,6 +102,7 @@ atlas_init :: proc(e: ^Font_Engine) {
 atlas_release_textures :: proc(e: ^Font_Engine) {
 	for page in e.atlas.pages {
 		rml.texture_source_release_textures(&page.source)
+		page.uploaded = false
 	}
 }
 
@@ -147,15 +148,21 @@ font_engine_atlas_pixels :: proc(e: ^Font_Engine, page: int) -> []u8 {
 @(private)
 atlas_generate_texture :: proc(user_data: rawptr, texture: ^rml.Callback_Texture) -> bool {
 	page := (^Atlas_Page)(user_data)
-	page.sealed = true
+	page.uploaded = true
 	return rml.callback_texture_generate(texture, page.pixels, {ATLAS_SIZE, ATLAS_SIZE})
 }
 
-// Reserves a size[0] by size[1] rectangle on the open page, or on a new one.
+// Reserves a rectangle on the current page, invalidating uploaded textures when it fits;
+// opens a new page only when shelf packing cannot fit the rectangle.
 @(private)
 atlas_allocate :: proc(e: ^Font_Engine, size: [2]int) -> (page: int, pos: [2]int) {
-	if n := len(e.atlas.pages); n > 0 && !e.atlas.pages[n - 1].sealed {
-		if open, ok := page_allocate(e.atlas.pages[n - 1], size); ok {
+	if n := len(e.atlas.pages); n > 0 {
+		p := e.atlas.pages[n - 1]
+		if open, ok := page_allocate(p, size); ok {
+			if p.uploaded {
+				rml.texture_source_release_textures(&p.source)
+				p.uploaded = false
+			}
 			return n - 1, open
 		}
 	}
