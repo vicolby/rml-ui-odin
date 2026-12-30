@@ -381,6 +381,7 @@ create_line :: proc(e: ^Font_Engine, font: CT.FontRef, text: string, kerning: bo
 		return nil
 	}
 	defer CF.Release(CF.TypeRef(attributed))
+	// Explicit shaping.text_direction is not honored yet; CoreText uses natural direction.
 	return CT.LineCreateWithAttributedString(attributed)
 }
 

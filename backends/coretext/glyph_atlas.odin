@@ -333,6 +333,22 @@ font_engine_layout_string :: proc(e: ^Font_Engine, face: rml.Font_Face_Handle, t
 		CT.RunGetPositions(run, {}, raw_data(positions))
 		CT.RunGetStringIndices(run, {}, raw_data(indices))
 
+		cluster_ends: []int
+		defer delete(cluster_ends, e.allocator)
+		if rune_of != nil && right_to_left {
+			cluster_ends = make([]int, run_end - run_start, e.allocator)
+			for index in indices {
+				cluster_ends[rune_of[index] - run_start] = 1
+			}
+			end := run_end
+			for index := len(cluster_ends) - 1; index >= 0; index -= 1 {
+				if cluster_ends[index] != 0 {
+					cluster_ends[index] = end
+					end = run_start + index
+				}
+			}
+		}
+
 		for k in 0 ..< count {
 			entry := atlas_glyph(e, font_index, glyphs[k])
 			if entry.page < 0 {
@@ -342,7 +358,7 @@ font_engine_layout_string :: proc(e: ^Font_Engine, face: rml.Font_Face_Handle, t
 			if rune_of != nil {
 				index := rune_of[indices[k]] - run_start
 				if right_to_left {
-					index = run_end - rune_of[indices[k]] - 1
+					index = run_end - cluster_ends[index]
 				}
 				pen += f32(visual_run_start + index) * shaping.letter_spacing
 			}

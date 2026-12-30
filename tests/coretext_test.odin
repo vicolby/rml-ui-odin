@@ -444,6 +444,10 @@ test_coretext_letter_spacing_follows_visual_order :: proc(t: ^testing.T) {
 		{"אWא", []int{0, 1, 2}, 3},
 		{"א😀א", []int{0, 1, 2}, 3},
 		{"א א", []int{0, 2}, 3},
+		{"لا", []int{0}, 2},
+		{"لالا", []int{0, 2}, 4},
+		{"WلاW", []int{0, 1, 3}, 4},
+		{"لا لا", []int{0, 3}, 5},
 	}
 	for c in cases {
 		plain, plain_width := coretext_quads(&f, face, c.text)
