@@ -113,7 +113,9 @@ release_faces :: proc(e: ^Font_Engine) {
 	clear(&e.faces)
 }
 
-// Loads the font file with the family, style and weight the font itself reports.
+// Loads the font file with the family, style and weight the font itself reports. file_name is a
+// plain filesystem path read directly, not through a custom File_Interface; an app that serves
+// assets through its own file interface can read the font itself and use load_font_face_memory.
 @(private)
 load_font_face_file :: proc(user_data: rawptr, file_name: string, face_index: int, fallback_face: bool, weight: rml.Font_Weight) -> bool {
 	e := (^Font_Engine)(user_data)
@@ -125,6 +127,8 @@ load_font_face_file :: proc(user_data: rawptr, file_name: string, face_index: in
 	return add_face(e, data, face_index, "", .Normal, weight, fallback_face, true)
 }
 
+// Loads the font file as the given family, style and weight. file_name is a plain filesystem
+// path read directly, not through a custom File_Interface; see load_font_face_file.
 @(private)
 load_font_face_file_family :: proc(user_data: rawptr, file_name: string, face_index: int, family: string, style: rml.Font_Style, weight: rml.Font_Weight, fallback_face: bool) -> bool {
 	e := (^Font_Engine)(user_data)
@@ -151,7 +155,7 @@ load_font_face_memory :: proc(user_data: rawptr, data: []u8, face_index: int, fa
 }
 
 // Registers one face of the font data. With from_font set, family and style come from the
-// font itself and Font_Weight.Auto picks bold or regular from the font. Returns false,
+// font itself. Font_Weight.Auto takes the weight from the font. Returns false,
 // without changing the engine, when the data is not a font or face_index is out of range.
 @(private)
 add_face :: proc(e: ^Font_Engine, data: []u8, face_index: int, family: string, style: rml.Font_Style, weight: rml.Font_Weight, fallback: bool, from_font: bool) -> bool {
@@ -189,7 +193,7 @@ add_face :: proc(e: ^Font_Engine, data: []u8, face_index: int, family: string, s
 		face.style = .Italic if .Italic in traits else .Normal
 	}
 	if weight == .Auto {
-		face.weight = 700 if .Bold in traits else DEFAULT_WEIGHT
+		face.weight = font_weight(probe, traits)
 	}
 	if from_font || family == "" {
 		name := CT.FontCopyFamilyName(probe)
@@ -206,8 +210,26 @@ add_face :: proc(e: ^Font_Engine, data: []u8, face_index: int, family: string, s
 	return true
 }
 
+// The CSS weight of the font: its OS/2 usWeightClass, or bold or regular from its traits when
+// the font has no weight class.
+@(private)
+font_weight :: proc(font: CT.FontRef, traits: CT.FontSymbolicTraits) -> int {
+	if os2 := CT.FontCopyTable(font, CT.FontTableTag(CT.kFontTableOS2), {}); os2 != nil {
+		defer CF.Release(CF.TypeRef(os2))
+		if CF.DataGetLength(os2) >= 6 {
+			bytes := ([^]u8)(CF.DataGetBytePtr(os2))
+			if weight := int(bytes[4]) << 8 | int(bytes[5]); weight != 0 {
+				return weight
+			}
+		}
+	}
+	return 700 if .Bold in traits else DEFAULT_WEIGHT
+}
+
 // The best face for the request, or -1. A style mismatch weighs more than any weight
-// difference. Fallback faces are only used for glyphs the main face lacks, not looked up by family.
+// difference. Faces loaded with fallback_face set are recorded but not yet used, neither for
+// family lookup nor for measuring: glyphs a face lacks fall back to CoreText's own cascade.
+// How fallback faces are used is decided with glyph drawing, so measuring and drawing agree.
 @(private)
 find_face :: proc(e: ^Font_Engine, family: string, style: rml.Font_Style, weight: rml.Font_Weight) -> int {
 	wanted := DEFAULT_WEIGHT if weight == .Auto else int(weight)

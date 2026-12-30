@@ -72,6 +72,54 @@ test_coretext_load_file_and_memory :: proc(t: ^testing.T) {
 	testing.expect_value(t, e.get_font_face_handle(e.user_data, "Family Face", .Normal, rml.Font_Weight(300), 20), 0)
 }
 
+// The test font with its OS/2 usWeightClass set to weight, as a font at that weight would have it.
+coretext_font_with_weight :: proc(data: []u8, weight: u16) -> []u8 {
+	be16 :: proc(b: []u8) -> int {return int(b[0]) << 8 | int(b[1])}
+	be32 :: proc(b: []u8) -> int {return be16(b[:2]) << 16 | be16(b[2:4])}
+	font := make([]u8, len(data))
+	copy(font, data)
+	for i in 0 ..< be16(font[4:6]) {
+		record := font[12 + 16 * i:][:16]
+		if string(record[:4]) == "OS/2" {
+			// usWeightClass is the big-endian u16 at offset 4 of the OS/2 table.
+			offset := be32(record[8:12]) + 4
+			font[offset], font[offset + 1] = u8(weight >> 8), u8(weight)
+		}
+	}
+	return font
+}
+
+@(test)
+test_coretext_auto_weight_from_font :: proc(t: ^testing.T) {
+	f: Coretext_Fixture
+	coretext_fixture_init(&f)
+	defer coretext_fixture_destroy(&f)
+	e := &f.engine
+
+	data, err := os.read_entire_file(TEST_FONT, context.allocator)
+	defer delete(data)
+	if !testing.expect(t, err == nil) {
+		return
+	}
+	light, medium := coretext_font_with_weight(data, 300), coretext_font_with_weight(data, 500)
+	defer delete(light)
+	defer delete(medium)
+	// Loaded the way an app loads Light, Regular and Medium files of one family, leaving the weight to the font.
+	testing.expect(t, e.load_font_face_memory(e.user_data, data, 0, "Weights", .Normal, .Auto, false))
+	testing.expect(t, e.load_font_face_memory(e.user_data, light, 0, "Weights", .Normal, .Auto, false))
+	testing.expect(t, e.load_font_face_memory(e.user_data, medium, 0, "Weights", .Normal, .Auto, false))
+
+	regular_face := e.get_font_face_handle(e.user_data, "Weights", .Normal, .Normal, 20)
+	light_face := e.get_font_face_handle(e.user_data, "Weights", .Normal, rml.Font_Weight(300), 20)
+	medium_face := e.get_font_face_handle(e.user_data, "Weights", .Normal, rml.Font_Weight(500), 20)
+	testing.expect(t, regular_face != 0 && light_face != 0 && medium_face != 0)
+	testing.expect(t, light_face != regular_face && medium_face != regular_face && light_face != medium_face)
+	// Requests between weights pick the closest loaded face.
+	testing.expect_value(t, e.get_font_face_handle(e.user_data, "Weights", .Normal, rml.Font_Weight(320), 20), light_face)
+	testing.expect_value(t, e.get_font_face_handle(e.user_data, "Weights", .Normal, rml.Font_Weight(480), 20), medium_face)
+	testing.expect_value(t, e.get_font_face_handle(e.user_data, "Weights", .Normal, .Bold, 20), medium_face)
+}
+
 @(test)
 test_coretext_load_garbage_fails :: proc(t: ^testing.T) {
 	f: Coretext_Fixture
@@ -120,7 +168,10 @@ test_coretext_face_handles :: proc(t: ^testing.T) {
 	testing.expect_value(t, e.get_font_metrics(e.user_data, 0), rml.Font_Metrics{})
 	testing.expect_value(t, e.get_font_metrics(e.user_data, 9999), rml.Font_Metrics{})
 	testing.expect_value(t, coretext_width(&f, 9999, "abc"), 0)
-	testing.expect_value(t, e.get_version(e.user_data, face), e.get_version(e.user_data, face))
+	testing.expect_value(t, e.get_version(e.user_data, face), 0)
+	testing.expect_value(t, coretext_width(&f, face, "iiii"), 20)
+	testing.expect_value(t, e.get_font_face_handle(e.user_data, TEST_FAMILY, .Normal, .Normal, 22) != 0, true)
+	testing.expect_value(t, e.get_version(e.user_data, face), 0)
 
 	e.release_font_resources(e.user_data)
 	testing.expect_value(t, e.get_font_face_handle(e.user_data, TEST_FAMILY, .Normal, .Normal, 20), face)
