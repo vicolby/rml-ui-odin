@@ -604,11 +604,21 @@ public:
 
 	Rml::Texture GetTexture(Rml::RenderManager& render_manager) const { return source.GetTexture(render_manager); }
 
-	void ReleaseTextures()
+	void ReleaseTextures(Rml::RenderManager* render_manager, Rml::TexturedMeshList* meshes)
 	{
 		if (auto* font_engine = dynamic_cast<FontEngineAdapter*>(Rml::GetFontEngineInterface()))
 			font_engine->InvalidateGeometry();
+		Rml::CallbackTextureSource previous(std::move(source));
 		source = Rml::CallbackTextureSource(MakeFunction());
+		if (render_manager && meshes && !meshes->empty())
+		{
+			const Rml::Texture previous_texture = previous.GetTexture(*render_manager);
+			for (auto& mesh : *meshes)
+			{
+				if (mesh.texture == previous_texture)
+					mesh.texture = source.GetTexture(*render_manager);
+			}
+		}
 	}
 
 private:
@@ -1774,10 +1784,11 @@ rml_texture_source* rml_texture_source_create(rml_texture_callback callback, voi
 	return reinterpret_cast<rml_texture_source*>(new TextureSourceAdapter(callback, user));
 }
 
-void rml_texture_source_release_textures(rml_texture_source* source)
+void rml_texture_source_release_textures(rml_texture_source* source, rml_render_manager* render_manager, rml_mesh_list* meshes)
 {
 	ListenerCallScope scope;
-	reinterpret_cast<TextureSourceAdapter*>(source)->ReleaseTextures();
+	reinterpret_cast<TextureSourceAdapter*>(source)->ReleaseTextures(reinterpret_cast<Rml::RenderManager*>(render_manager),
+		reinterpret_cast<Rml::TexturedMeshList*>(meshes));
 }
 
 void rml_texture_source_destroy(rml_texture_source* source)

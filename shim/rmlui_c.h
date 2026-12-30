@@ -432,7 +432,7 @@ rml_texture_source* rml_texture_source_create(rml_texture_callback callback, voi
 /* Releases the textures generated so far; they are generated again when next used. A font engine must call this (or
  * destroy the source) from its shutdown callback at the latest, because RmlUi requires every render resource to be
  * released before Rml::Shutdown() returns. */
-void rml_texture_source_release_textures(rml_texture_source* source);
+void rml_texture_source_release_textures(rml_texture_source* source, rml_render_manager* render_manager, rml_mesh_list* meshes);
 /* Destroy only once no geometry uses the texture, for example from the font engine's shutdown callback. */
 void rml_texture_source_destroy(rml_texture_source* source);
 /* `source` is RGBA8, premultiplied, rows top to bottom. */

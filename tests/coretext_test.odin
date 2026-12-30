@@ -778,6 +778,92 @@ test_coretext_text_geometry_through_rmlui :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_coretext_atlas_invalidation_preserves_pending_lines :: proc(t: ^testing.T) {
+	engine: coretext.Font_Engine
+	coretext.font_engine_init(&engine)
+	defer coretext.font_engine_destroy(&engine)
+	renderers: [2]Capture_Renderer
+	for &renderer in renderers {
+		capture_renderer_init(&renderer)
+	}
+	defer {
+		for &renderer in renderers {
+			capture_renderer_destroy(&renderer)
+		}
+	}
+	system := rml.System_Interface{}
+	rml.set_system_interface(&system)
+	rml.set_font_engine_interface(&engine.interface)
+	if !testing.expect(t, rml.initialise()) {
+		return
+	}
+	defer rml.shutdown()
+	if !testing.expect(t, rml.load_font_face(TEST_FONT)) {
+		return
+	}
+	contexts := [2]^rml.Context {
+		rml.create_context("atlas-a", {1200, 1200}, &renderers[0].interface),
+		rml.create_context("atlas-b", {1200, 1200}, &renderers[1].interface),
+	}
+	for ctx in contexts {
+		if !testing.expect(t, ctx != nil) {
+			return
+		}
+	}
+	texts := [2]string{"WV", "V"}
+	documents: [2]^rml.Document
+	for ctx, i in contexts {
+		documents[i] = rml.context_load_document_from_memory(ctx, fmt.tprintf(`<rml><head><style>
+			body { font-family: "RmlTest Sans"; font-size: 400px; }
+			#text { white-space: pre; }
+		</style></head><body><div id="text">%s</div></body></rml>`, texts[i]))
+		if !testing.expect(t, documents[i] != nil) {
+			return
+		}
+		rml.document_show(documents[i])
+		rml.context_update(ctx)
+		rml.context_render(ctx)
+	}
+	testing.expect_value(t, coretext.font_engine_atlas_stats(&engine).pages, 2)
+	testing.expect_value(t, renderers[1].generated_textures, 1)
+
+	rml.element_set_inner_rml(by_id(documents[1], "text"), "V\nWi")
+	clear(&renderers[1].drawn)
+	rml.context_update(contexts[1])
+	rml.context_render(contexts[1])
+	testing.expect_value(t, coretext.font_engine_atlas_stats(&engine).pages, 2)
+	testing.expect_value(t, renderers[1].released_textures, 1)
+	textured := 0
+	for draw in renderers[1].drawn {
+		if draw.texture == 0 {
+			continue
+		}
+		vertices := renderers[1].geometries[draw.geometry]
+		if !testing.expect_value(t, len(vertices), 4) {
+			return
+		}
+		if textured == 0 {
+			testing.expect_value(t, vertices[2].position - vertices[0].position, rml.Vector2f{242, 282})
+			pixels, alive := renderers[1].textures[draw.texture]
+			if !testing.expect(t, alive) {
+				return
+			}
+			x := int(vertices[2].tex_coord.x * coretext.ATLAS_SIZE) - 1
+			y := int((vertices[0].tex_coord.y + vertices[2].tex_coord.y) * (coretext.ATLAS_SIZE / 2))
+			testing.expect_value(t, pixels[4 * (y * coretext.ATLAS_SIZE + x) + 3], u8(0))
+			testing.expect_value(t, pixels[4 * (y * coretext.ATLAS_SIZE + x - 1) + 3], u8(255))
+		}
+		textured += 1
+	}
+	testing.expect_value(t, textured, 3)
+	clear(&renderers[0].drawn)
+	rml.context_update(contexts[0])
+	rml.context_render(contexts[0])
+	testing.expect_value(t, len(renderers[0].textures), 2)
+	testing.expect_value(t, renderers[0].generated_textures, 3)
+}
+
+@(test)
 test_coretext_atlas_reuses_uploaded_pages :: proc(t: ^testing.T) {
 	engine: coretext.Font_Engine
 	coretext.font_engine_init(&engine)

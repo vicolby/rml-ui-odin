@@ -156,12 +156,12 @@ atlas_generate_texture :: proc(user_data: rawptr, texture: ^rml.Callback_Texture
 // Reserves a rectangle on the current page, invalidating uploaded textures when it fits;
 // opens a new page only when shelf packing cannot fit the rectangle.
 @(private)
-atlas_allocate :: proc(e: ^Font_Engine, size: [2]int) -> (page: int, pos: [2]int) {
+atlas_allocate :: proc(e: ^Font_Engine, size: [2]int, render_manager: ^rml.Render_Manager, meshes: ^rml.Mesh_List) -> (page: int, pos: [2]int) {
 	if n := len(e.atlas.pages); n > 0 {
 		p := e.atlas.pages[n - 1]
 		if open, ok := page_allocate(p, size); ok {
 			if p.uploaded {
-				rml.texture_source_release_textures(&p.source)
+				rml.texture_source_release_textures(&p.source, render_manager, meshes)
 				p.uploaded = false
 			}
 			return n - 1, open
@@ -209,19 +209,19 @@ atlas_font :: proc(e: ^Font_Engine, font: CT.FontRef) -> int {
 // The cached glyph, rasterized on first use. Glyphs with nothing to draw (the space), and
 // glyphs larger than a page, come back with page -1 and draw nothing.
 @(private)
-atlas_glyph :: proc(e: ^Font_Engine, font: int, glyph: CG.Glyph) -> Glyph_Entry {
+atlas_glyph :: proc(e: ^Font_Engine, font: int, glyph: CG.Glyph, render_manager: ^rml.Render_Manager, meshes: ^rml.Mesh_List) -> Glyph_Entry {
 	key := Glyph_Key{font, glyph}
 	if entry, ok := e.atlas.glyphs[key]; ok {
 		return entry
 	}
-	entry := rasterize_glyph(e, e.atlas.fonts[font], glyph)
+	entry := rasterize_glyph(e, e.atlas.fonts[font], glyph, render_manager, meshes)
 	e.atlas.glyphs[key] = entry
 	e.atlas.rasterized += 1
 	return entry
 }
 
 @(private)
-rasterize_glyph :: proc(e: ^Font_Engine, f: Raster_Font, glyph: CG.Glyph) -> Glyph_Entry {
+rasterize_glyph :: proc(e: ^Font_Engine, f: Raster_Font, glyph: CG.Glyph, render_manager: ^rml.Render_Manager, meshes: ^rml.Mesh_List) -> Glyph_Entry {
 	glyph := glyph
 	blank := Glyph_Entry{page = -1}
 	bounds: CG.Rect
@@ -261,7 +261,7 @@ rasterize_glyph :: proc(e: ^Font_Engine, f: Raster_Font, glyph: CG.Glyph) -> Gly
 	origin := CG.Point{CG.Float(-x0), CG.Float(-y0)}
 	CT.FontDrawGlyphs(f.font, &glyph, &origin, 1, ctx)
 
-	page, pos := atlas_allocate(e, size)
+	page, pos := atlas_allocate(e, size, render_manager, meshes)
 	pixels := e.atlas.pages[page].pixels
 	for row in 0 ..< size.y {
 		copy(pixels[4 * ((pos.y + row) * ATLAS_SIZE + pos.x):][:4 * size.x], bitmap[4 * row * size.x:][:4 * size.x])
@@ -274,7 +274,7 @@ rasterize_glyph :: proc(e: ^Font_Engine, f: Raster_Font, glyph: CG.Glyph) -> Gly
 // positions are rounded to whole pixels. Characters the face lacks are drawn from the system
 // font CoreText picks for them, as they are measured; if no font has one, the face's .notdef
 // glyph is drawn. Fallback faces loaded by the application are not consulted.
-font_engine_layout_string :: proc(e: ^Font_Engine, face: rml.Font_Face_Handle, text: string, position: rml.Vector2f, shaping: rml.Text_Shaping_Context, quads: ^[dynamic]Glyph_Quad) -> int {
+font_engine_layout_string :: proc(e: ^Font_Engine, face: rml.Font_Face_Handle, text: string, position: rml.Vector2f, shaping: rml.Text_Shaping_Context, quads: ^[dynamic]Glyph_Quad, render_manager: ^rml.Render_Manager = nil, meshes: ^rml.Mesh_List = nil) -> int {
 	font, ok := sized_font(e, face)
 	width := get_string_width(e, face, text, shaping, 0)
 	if !ok || len(text) == 0 {
@@ -354,7 +354,7 @@ font_engine_layout_string :: proc(e: ^Font_Engine, face: rml.Font_Face_Handle, t
 		}
 
 		for k in 0 ..< count {
-			entry := atlas_glyph(e, font_index, glyphs[k])
+			entry := atlas_glyph(e, font_index, glyphs[k], render_manager, meshes)
 			if entry.page < 0 {
 				continue
 			}

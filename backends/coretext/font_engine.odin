@@ -425,7 +425,7 @@ generate_string :: proc(
 	e := (^Font_Engine)(user_data)
 	quads := make([dynamic]Glyph_Quad, e.allocator)
 	defer delete(quads)
-	width := font_engine_layout_string(e, face, text, position, shaping, &quads)
+	width := font_engine_layout_string(e, face, text, position, shaping, &quads, render_manager, mesh_list)
 	if mesh_list != nil && len(quads) > 0 {
 		add_meshes(e, render_manager, quads[:], colour, mesh_list)
 	}

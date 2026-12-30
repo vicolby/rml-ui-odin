@@ -37,9 +37,9 @@ texture_source_init :: proc(source: ^Texture_Source) {
 // Releases the textures generated so far; they are generated again when next used.
 // A font engine must call this (or texture_source_destroy) from its shutdown callback at the
 // latest: RmlUi requires every render resource to be released before shutdown returns.
-texture_source_release_textures :: proc(source: ^Texture_Source) {
+texture_source_release_textures :: proc(source: ^Texture_Source, render_manager: ^Render_Manager = nil, meshes: ^Mesh_List = nil) {
 	if source.handle != nil {
-		rml_texture_source_release_textures(source.handle)
+		rml_texture_source_release_textures(source.handle, render_manager, meshes)
 	}
 }
 
