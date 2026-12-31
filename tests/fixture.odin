@@ -29,10 +29,10 @@ Log_Entry :: struct {
 }
 
 // With use_box_font = false the FreeType build's own font engine is used.
-fixture_init :: proc(f: ^Fixture, t: ^testing.T, files: ^rml.File_Interface = nil, use_box_font := true) -> bool {
+fixture_init :: proc(f: ^Fixture, t: ^testing.T, files: ^rml.File_Interface = nil, use_box_font := true, width := WIDTH, height := HEIGHT) -> bool {
 	f.t = t
 	f.logs = make([dynamic]Log_Entry)
-	testing.expect_value(t, headless.software_renderer_init(&f.renderer, WIDTH, HEIGHT), nil)
+	testing.expect_value(t, headless.software_renderer_init(&f.renderer, width, height), nil)
 	headless.box_font_init(&f.font)
 	f.system = rml.System_Interface {
 		user_data = f,
@@ -55,7 +55,7 @@ fixture_init :: proc(f: ^Fixture, t: ^testing.T, files: ^rml.File_Interface = ni
 	if !testing.expect(t, rml.initialise(), "initialise failed") {
 		return false
 	}
-	f.ctx = rml.create_context("test", {WIDTH, HEIGHT}, &f.renderer.interface)
+	f.ctx = rml.create_context("test", {i32(width), i32(height)}, &f.renderer.interface)
 	return testing.expect(t, f.ctx != nil, "create_context failed")
 }
 

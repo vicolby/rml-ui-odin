@@ -687,9 +687,8 @@ test_metal_document_cached_mask_survives_scissor_change :: proc(t: ^testing.T) {
 }
 
 // border-radius with overflow: hidden is a stencil clip mask and transform is a matrix.
-// The software renderer ignores both (it would draw square, unrotated boxes), so these
-// are asserted at explicit pixel positions. Everything away from those two elements is
-// still compared with the software renderer.
+// This test checks those two elements at explicit pixel positions and compares the
+// rest of the frame with the software renderer.
 CLIP_TRANSFORM_DOCUMENT :: `
 <rml>
 <head>
@@ -727,9 +726,9 @@ test_metal_document_rounded_clip_and_transform :: proc(t: ^testing.T) {
 	if !render_document_both(t, &f, &target, &r, CLIP_TRANSFORM_DOCUMENT, pixels[:]) {
 		return
 	}
-	// The rounded box covers [20, 120) x [20, 80) and its child [20, 160) x [20, 120),
-	// which the software renderer draws unclipped. The red box, turned about its centre
-	// (220, 110), covers [210, 230) x [90, 130) instead of [200, 240) x [100, 120).
+	// The rounded box covers [20, 120) x [20, 80) and clips its child [20, 160) x [20, 120).
+	// The red box, turned about its centre (220, 110), covers [210, 230) x [90, 130)
+	// instead of [200, 240) x [100, 120).
 	testing.expect_value(t, compare_with_headless(t, &f, pixels[:], {{15, 15, 165, 125}, {195, 85, 245, 135}}), 0)
 
 	background := [4]u8{0x10, 0x20, 0x30, 0xff}

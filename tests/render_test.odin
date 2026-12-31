@@ -82,6 +82,104 @@ test_render_scissor_clips_overflow :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_render_rounded_clip_removes_overflow :: proc(t: ^testing.T) {
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture_init(&f, t, width = 64, height = 64) {
+		return
+	}
+	if fixture_load(&f, `<rml><head><style>
+		body { display: block; width: 100%; height: 100%; background-color: #102030; }
+		#clip { display: block; position: absolute; left: 8px; top: 8px; width: 32px; height: 32px; overflow: hidden; border-radius: 12px; }
+		#child { display: block; width: 64px; height: 64px; background-color: #ff0000; }
+	</style></head><body><div id="clip"><div id="child"/></div></body></rml>`) == nil {
+		return
+	}
+	fixture_render(&f)
+	for p in ([?][2]int{{24, 24}, {24, 8}, {8, 24}, {39, 24}, {24, 39}}) {
+		testing.expect_value(t, headless.software_renderer_pixel(&f.renderer, p.x, p.y), [4]u8{255, 0, 0, 255})
+	}
+	for p in ([?][2]int{{8, 8}, {39, 8}, {8, 39}, {39, 39}, {40, 24}, {24, 40}, {7, 24}, {24, 7}}) {
+		testing.expect_value(t, headless.software_renderer_pixel(&f.renderer, p.x, p.y), [4]u8{16, 32, 48, 255})
+	}
+}
+
+@(test)
+test_render_clip_mask_operations :: proc(t: ^testing.T) {
+	r: headless.Software_Renderer
+	if !testing.expect_value(t, headless.software_renderer_init(&r, 16, 16), nil) {
+		return
+	}
+	defer headless.software_renderer_destroy(&r)
+	compile :: proc(r: ^headless.Software_Renderer, size: f32, colour: [4]u8) -> rml.Compiled_Geometry_Handle {
+		vertices := [4]rml.Vertex {
+			{position = {0, 0}, colour = colour},
+			{position = {size, 0}, colour = colour},
+			{position = {size, size}, colour = colour},
+			{position = {0, size}, colour = colour},
+		}
+		indices := [6]i32{0, 1, 2, 0, 2, 3}
+		return r.compile_geometry(r.user_data, vertices[:], indices[:])
+	}
+	mask := compile(&r, 4, {0, 255, 0, 255})
+	fill := compile(&r, 16, {255, 0, 0, 255})
+	empty := r.compile_geometry(r.user_data, nil, nil)
+	texel := [4]u8{255, 255, 255, 255}
+	texture := r.generate_texture(r.user_data, texel[:], {1, 1})
+	scale := rml.Matrix4f(1)
+	scale[0, 0], scale[1, 1] = 2, 2
+	background := [4]u8{16, 32, 48, 255}
+	for operation in rml.Clip_Mask_Operation {
+		headless.software_renderer_clear(&r, background)
+		r.enable_clip_mask(r.user_data, true)
+		r.enable_scissor_region(r.user_data, true)
+		r.set_scissor_region(r.user_data, {{0, 0}, {1, 1}})
+		r.set_transform(r.user_data, &scale)
+		r.render_to_clip_mask(r.user_data, .Set, mask, {2, 1})
+		r.set_transform(r.user_data, nil)
+		r.render_to_clip_mask(r.user_data, operation, mask, {10, 8})
+		testing.expect_value(t, r.draw_calls, 0)
+		for pixel in r.pixels {
+			testing.expect_value(t, pixel, background)
+		}
+		r.set_scissor_region(r.user_data, {{1, 1}, {15, 15}})
+		for enabled in ([3]bool{true, false, true}) {
+			r.enable_clip_mask(r.user_data, enabled)
+			for tex in ([2]rml.Texture_Handle{0, texture}) {
+				headless.software_renderer_clear(&r, background)
+				r.render_geometry(r.user_data, fill, {}, tex)
+				for y in 0 ..< 16 {
+					for x in 0 ..< 16 {
+						in_a := x >= 4 && x < 12 && y >= 2 && y < 10
+						in_b := x >= 10 && x < 14 && y >= 8 && y < 12
+						inside: bool
+						switch operation {
+						case .Set:
+							inside = in_b
+						case .Set_Inverse:
+							inside = !in_b
+						case .Intersect:
+							inside = in_a && in_b
+						}
+						visible := x >= 1 && x < 15 && y >= 1 && y < 15 && (!enabled || inside)
+						want := [4]u8{255, 0, 0, 255} if visible else background
+						testing.expectf(t, headless.software_renderer_pixel(&r, x, y) == want, "%v, enabled %v, texture %v, pixel (%d, %d): want %v", operation, enabled, tex, x, y, want)
+					}
+				}
+			}
+		}
+		r.enable_scissor_region(r.user_data, false)
+		r.render_to_clip_mask(r.user_data, operation, empty, {})
+		headless.software_renderer_clear(&r, background)
+		r.render_geometry(r.user_data, fill, {}, 0)
+		want := [4]u8{255, 0, 0, 255} if operation == .Set_Inverse else background
+		for pixel in r.pixels {
+			testing.expect_value(t, pixel, want)
+		}
+	}
+}
+
+@(test)
 test_render_text_through_font_engine :: proc(t: ^testing.T) {
 	f: Fixture
 	defer fixture_destroy(&f)

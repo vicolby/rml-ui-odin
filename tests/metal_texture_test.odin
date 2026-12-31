@@ -513,37 +513,6 @@ test_metal_load_texture_png :: proc(t: ^testing.T) {
 	testing.expect_value(t, metal.renderer_live_textures(&r), 0)
 }
 
-// The software renderer has no image decoder, so give it one for the comparison: decode
-// the fixture independently of the Metal backend and upload it with generate_texture.
-headless_load_texture :: proc(user_data: rawptr, source: string) -> (rml.Texture_Handle, rml.Vector2i) {
-	r := (^headless.Software_Renderer)(user_data)
-	file, read_err := os.read_entire_file(source, context.allocator)
-	defer delete(file)
-	if read_err != nil {
-		return 0, {}
-	}
-	img, err := png.load_from_bytes(file, {.alpha_add_if_missing})
-	defer image.destroy(img)
-	if err != nil || img.channels != 4 || img.depth != 8 {
-		return 0, {}
-	}
-	pixels := make([]u8, len(img.pixels), context.temp_allocator)
-	for i := 0; i < len(pixels); i += 4 {
-		a := int(img.pixels[i + 3])
-		for k in 0 ..< 3 {
-			pixels[i + k] = u8((int(img.pixels[i + k]) * a + 127) / 255)
-		}
-		pixels[i + 3] = u8(a)
-	}
-	size := rml.Vector2i{i32(img.width), i32(img.height)}
-	return r.generate_texture(user_data, pixels, size), size
-}
-
-// RmlUi strips the leading slash from the source of an image in a document loaded from
-// memory, so the document names the fixture relative to the working directory, which is
-// the repository root under make test.
-IMAGE_SOURCE :: "tests/texture_fixture.png"
-
 IMAGE_DOCUMENT :: `<rml>
 <head>
 	<style>

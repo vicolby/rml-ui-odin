@@ -4,7 +4,7 @@ font engine. They need no window, GPU or font files, so documents can be laid ou
 rendered and checked pixel by pixel in tests and CI.
 
 They are deliberately small: the renderer fills triangles with nearest-neighbour texture
-sampling and scissoring, and ignores transforms, clip masks, layers, filters and shaders.
+sampling, scissoring, binary clip masks and transforms, and ignores layers, filters and shaders.
 */
 package headless
 
@@ -28,6 +28,11 @@ Software_Renderer :: struct {
 	next_handle:     uintptr,
 	scissor_enabled: bool,
 	scissor:         rml.Rectanglei,
+	mask_enabled:    bool,
+	clip_mask:       []bool,
+	// The matrix from set_transform, applied to translated vertex positions.
+	transform:       rml.Matrix4f,
+	has_transform:   bool,
 }
 
 Geometry :: struct {
@@ -46,6 +51,12 @@ software_renderer_init :: proc(r: ^Software_Renderer, width, height: int, alloca
 	r.allocator = allocator
 	r.width, r.height = width, height
 	r.pixels = make([][4]u8, width * height, allocator) or_return
+	err: runtime.Allocator_Error
+	if r.clip_mask, err = make([]bool, width * height, allocator); err != nil {
+		delete(r.pixels, allocator)
+		r.pixels = nil
+		return err
+	}
 	r.geometries = make(map[rml.Compiled_Geometry_Handle]Geometry, allocator)
 	r.textures = make(map[rml.Texture_Handle]Texture, allocator)
 	r.user_data = r
@@ -57,6 +68,9 @@ software_renderer_init :: proc(r: ^Software_Renderer, width, height: int, alloca
 	r.release_texture = release_texture
 	r.enable_scissor_region = enable_scissor_region
 	r.set_scissor_region = set_scissor_region
+	r.enable_clip_mask = enable_clip_mask
+	r.render_to_clip_mask = render_to_clip_mask
+	r.set_transform = set_transform
 	return nil
 }
 
@@ -72,6 +86,7 @@ software_renderer_destroy :: proc(r: ^Software_Renderer) {
 	delete(r.geometries)
 	delete(r.textures)
 	delete(r.pixels, r.allocator)
+	delete(r.clip_mask, r.allocator)
 	r^ = {}
 }
 
@@ -184,6 +199,40 @@ set_scissor_region :: proc(user_data: rawptr, region: rml.Rectanglei) {
 }
 
 @(private)
+enable_clip_mask :: proc(user_data: rawptr, enable: bool) {
+	(^Software_Renderer)(user_data).mask_enabled = enable
+}
+
+@(private)
+render_to_clip_mask :: proc(user_data: rawptr, operation: rml.Clip_Mask_Operation, geometry: rml.Compiled_Geometry_Handle, translation: rml.Vector2f) {
+	r := (^Software_Renderer)(user_data)
+	g, ok := r.geometries[geometry]
+	if !ok {
+		return
+	}
+	coverage := make([]bool, len(r.pixels), r.allocator)
+	defer delete(coverage, r.allocator)
+	rasterize_geometry(r, g, translation, {}, false, coverage)
+	for &inside, i in r.clip_mask {
+		switch operation {
+		case .Set:
+			inside = coverage[i]
+		case .Set_Inverse:
+			inside = !coverage[i]
+		case .Intersect:
+			inside = inside && coverage[i]
+		}
+	}
+}
+
+@(private)
+set_transform :: proc(user_data: rawptr, transform: ^rml.Matrix4f) {
+	r := (^Software_Renderer)(user_data)
+	r.has_transform = transform != nil
+	r.transform = transform^ if transform != nil else {}
+}
+
+@(private)
 render_geometry :: proc(user_data: rawptr, geometry: rml.Compiled_Geometry_Handle, translation: rml.Vector2f, texture: rml.Texture_Handle) {
 	r := (^Software_Renderer)(user_data)
 	g, ok := r.geometries[geometry]
@@ -192,10 +241,14 @@ render_geometry :: proc(user_data: rawptr, geometry: rml.Compiled_Geometry_Handl
 	}
 	r.draw_calls += 1
 	tex, has_texture := r.textures[texture]
+	rasterize_geometry(r, g, translation, tex, has_texture, nil)
+}
 
+@(private)
+rasterize_geometry :: proc(r: ^Software_Renderer, g: Geometry, translation: rml.Vector2f, tex: Texture, has_texture: bool, mask: []bool) {
 	clip_min := [2]int{0, 0}
 	clip_max := [2]int{r.width, r.height}
-	if r.scissor_enabled {
+	if mask == nil && r.scissor_enabled {
 		clip_min = {max(clip_min.x, int(r.scissor.p0.x)), max(clip_min.y, int(r.scissor.p0.y))}
 		clip_max = {min(clip_max.x, int(r.scissor.p1.x)), min(clip_max.y, int(r.scissor.p1.y))}
 	}
@@ -204,8 +257,12 @@ render_geometry :: proc(user_data: rawptr, geometry: rml.Compiled_Geometry_Handl
 		v := [3]rml.Vertex{g.vertices[g.indices[i]], g.vertices[g.indices[i + 1]], g.vertices[g.indices[i + 2]]}
 		for &vertex in v {
 			vertex.position += translation
+			if r.has_transform {
+				q := r.transform * [4]f32{vertex.position.x, vertex.position.y, 0, 1}
+				vertex.position = {q.x, q.y} / q.w
+			}
 		}
-		rasterize_triangle(r, v, tex if has_texture else {}, has_texture, clip_min, clip_max)
+		rasterize_triangle(r, v, tex, has_texture, clip_min, clip_max, mask)
 	}
 }
 
@@ -215,7 +272,7 @@ edge :: proc(a, b, p: rml.Vector2f) -> f32 {
 }
 
 @(private)
-rasterize_triangle :: proc(r: ^Software_Renderer, v: [3]rml.Vertex, tex: Texture, has_texture: bool, clip_min, clip_max: [2]int) {
+rasterize_triangle :: proc(r: ^Software_Renderer, v: [3]rml.Vertex, tex: Texture, has_texture: bool, clip_min, clip_max: [2]int, mask: []bool) {
 	p0, p1, p2 := v[0].position, v[1].position, v[2].position
 	area := edge(p0, p1, p2)
 	if area == 0 {
@@ -237,6 +294,14 @@ rasterize_triangle :: proc(r: ^Software_Renderer, v: [3]rml.Vertex, tex: Texture
 				continue
 			}
 			if (w0 == 0 && !top_left(p1, p2, area)) || (w1 == 0 && !top_left(p2, p0, area)) || (w2 == 0 && !top_left(p0, p1, area)) {
+				continue
+			}
+			i := y * r.width + x
+			if mask != nil {
+				mask[i] = true
+				continue
+			}
+			if r.mask_enabled && !r.clip_mask[i] {
 				continue
 			}
 			colour: [4]f32
