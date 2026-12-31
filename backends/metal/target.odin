@@ -77,16 +77,8 @@ target_init_view :: proc(t: ^Target, view: ^AppKit.View, width, height: int) -> 
 	return .None
 }
 
-// The frame of a view's own backing layer, in the coordinates of the view's superlayer:
-// the view's frame origin and size. The layer is not placed from bounds, which is in the
-// view's own space and ignores where the view sits in its parent.
-layer_frame :: proc "contextless" (view_frame: NS.Rect) -> NS.Rect {
-	return view_frame
-}
-
-// Applies layer_frame to the view's backing layer. Main thread only.
 target_place_layer :: proc(t: ^Target) {
-	t.layer->setFrame(layer_frame(t.view->frame()))
+	t.layer->setFrame(t.view->frame())
 }
 
 @(private)

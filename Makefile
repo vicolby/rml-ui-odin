@@ -100,6 +100,9 @@ $(OBJ_DIR)/shim/%.o: shim/%.cpp $(CONFIG_STAMP)
 
 test: lib
 	$(ODIN) test tests $(ODIN_FLAGS) -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FANCY=false -out:$(BUILD_DIR)/tests
+ifeq ($(shell uname -s),Darwin)
+	$(ODIN) run tests/metal_view $(ODIN_FLAGS) -collection:rml=. -out:$(BUILD_DIR)/metal_view_test
+endif
 
 example: lib
 	$(ODIN) build examples/minimal $(ODIN_FLAGS) -out:$(BUILD_DIR)/minimal
@@ -113,6 +116,7 @@ check:
 ifeq ($(shell uname -s),Darwin)
 	$(ODIN) check backends/metal $(ODIN_FLAGS) -no-entry-point
 	$(ODIN) check backends/coretext $(ODIN_FLAGS) -no-entry-point
+	$(ODIN) check tests/metal_view $(ODIN_FLAGS) -collection:rml=.
 endif
 	$(ODIN) check examples/minimal $(ODIN_FLAGS)
 	$(ODIN) check tests $(ODIN_FLAGS) -no-entry-point

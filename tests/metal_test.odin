@@ -5,9 +5,6 @@ package tests
 import "core:fmt"
 import "core:testing"
 
-import NS "core:sys/darwin/Foundation"
-import AppKit "vendor:darwin/AppKit"
-
 import "../backends/metal"
 
 @(test)
@@ -40,38 +37,4 @@ test_metal_offscreen_clear_readback :: proc(t: ^testing.T) {
 			}
 		}
 	}
-}
-
-@(test)
-test_metal_layer_frame_pure :: proc(t: ^testing.T) {
-	for frame in ([]NS.Rect{{{0, 0}, {40, 30}}, {{13, 13}, {200, 100}}, {{-5.5, 7}, {1, 333}}}) {
-		testing.expect_value(t, metal.layer_frame(frame), frame)
-	}
-}
-
-@(test)
-test_metal_view_layer_covers_offset_view :: proc(t: ^testing.T) {
-	NS.scoped_autoreleasepool()
-	container := AppKit.View.alloc()->initWithFrame({{0, 0}, {300, 200}})
-	defer container->release()
-	view := AppKit.View.alloc()->initWithFrame({{13, 13}, {120, 80}})
-	defer view->release()
-	container->addSubview(view)
-
-	target: metal.Target
-	err := metal.target_init_view(&target, view, 120, 80)
-	if err == .No_Device {
-		fmt.println("SKIP: Metal view placement requires an available Metal device")
-		return
-	}
-	if !testing.expect_value(t, err, metal.Error.None) {
-		return
-	}
-	defer metal.target_destroy(&target)
-
-	got := target.layer->frame()
-	testing.expectf(t, got == NS.Rect{{13, 13}, {120, 80}}, "layer frame %v, want the view frame", got)
-	// Placement is idempotent across frames.
-	metal.target_place_layer(&target)
-	testing.expect_value(t, target.layer->frame(), got)
 }
