@@ -197,14 +197,14 @@ FreeType font engine has its own test, which runs with `make test FREETYPE=1`.
 On macOS, offscreen Metal tests check every pixel after clearing a target and after drawing an opaque rectangle,
 sample pixels around translucent overlaps, check scissor, clip mask and transform results at exact pixels, check
 textures (orientation, filtering, alpha, tinting, loading and release), and
-compare rendered documents with the software renderer (except for the clip masks it ignores, which are checked
-at explicit pixels); they skip with a message when no Metal device is available. CoreText
+compare rendered documents with the software renderer, including rounded and transformed clip masks;
+they skip with a message when no Metal device is available. CoreText
 unit tests load, measure and draw the font in `tests/fonts/` (atlas pixels, quads and an RmlUi document
 rendered into a capturing render interface, all without a GPU). Additional CoreText/Metal document tests check
 final rendered pixels and atlas updates on the GPU. Other platforms skip Metal and CoreText coverage
 without importing those backends.
 
-Golden image tests render a few text-free documents (rectangles and borders, rounded corners, clipping, transforms
+Golden image tests render a few text-free documents (rectangles and borders, rounded corners, scissor and stencil clipping, transforms
 and images) and compare them with the snapshots in `tests/golden/`. Everywhere, the software renderer must produce
 its snapshot exactly. On macOS, Metal must match it per channel within a small tolerance, and deliberately broken
 variants of the documents must not. A failing comparison writes the two images and a difference image to

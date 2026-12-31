@@ -82,6 +82,20 @@ GOLDEN_CLIP :: `<rml><head><style>` + GOLDEN_STYLE + `
 	<div id="clipped"><div id="bar"/></div>
 </body></rml>`
 
+GOLDEN_STENCIL :: `<rml><head><style>` + GOLDEN_STYLE + `
+		#round { left: 4px; top: 6px; width: 36px; height: 48px; overflow: hidden; border-radius: 12px; }
+		#round div, #turned div { position: static; }
+		#wide { width: 60px; height: 20px; background-color: #ff0000; }
+		#nested { margin-left: 8px; width: 36px; height: 24px; overflow: hidden; border-radius: 10px; }
+		#inner { margin-left: -8px; margin-top: -4px; width: 70px; height: 40px; background-color: #ffff00; }
+		#turned { left: 54px; top: 10px; width: 32px; height: 40px; overflow: hidden; border-radius: 8px; transform: rotate(15deg); }
+		#content { width: 60px; height: 60px; background-color: #4080ff; }
+		#plain { left: 46px; top: 54px; width: 8px; height: 6px; background-color: #00ff00; }
+</style></head><body>
+	<div id="round"><div id="wide"/><div id="nested"><div id="inner"/></div></div>
+	<div id="turned"><div id="content"/></div><div id="plain"/>
+</body></rml>`
+
 GOLDEN_TRANSFORM :: `<rml><head><style>` + GOLDEN_STYLE + `
 		#turned { left: 8px; top: 20px; width: 40px; height: 16px; background-color: #ff0000; transform: rotate(90deg); }
 		#tilted { left: 50px; top: 8px; width: 36px; height: 24px; background-color: #00ff00c0; transform: rotate(30deg); }
@@ -117,6 +131,7 @@ GOLDEN_CASES := [?]Golden_Case {
 	{"rects", GOLDEN_RECTS, false},
 	{"rounded", GOLDEN_ROUNDED, false},
 	{"clip", GOLDEN_CLIP, false},
+	{"stencil", GOLDEN_STENCIL, false},
 	{"transform", GOLDEN_TRANSFORM, false},
 	{"image", GOLDEN_IMAGE, true},
 }
@@ -130,9 +145,10 @@ Golden_Broken :: struct {
 }
 
 golden_broken :: proc() -> []Golden_Broken {
-	cases := make([]Golden_Broken, 7, context.temp_allocator)
+	cases := make([]Golden_Broken, 8, context.temp_allocator)
 	copy(cases, []Golden_Broken {
 		{"clip: no overflow hidden", "clip", replace_all(GOLDEN_CLIP, "overflow: hidden", "overflow: visible"), false},
+		{"stencil: no overflow hidden", "stencil", replace_all(GOLDEN_STENCIL, "overflow: hidden", "overflow: visible"), false},
 		{"rects: wrong colour", "rects", replace_all(GOLDEN_RECTS, "#ff0000", "#e01010"), false},
 		{"rects: wrong alpha", "rects", replace_all(GOLDEN_RECTS, "#00ff0080", "#00ff0060"), false},
 		{"rounded: square corners", "rounded", replace_all(GOLDEN_ROUNDED, "border-radius", "x-radius"), false},
@@ -214,8 +230,20 @@ golden_path :: proc(name: string, suffix := "") -> string {
 }
 
 golden_update_requested :: proc() -> bool {
-	value, found := os.lookup_env("UPDATE_GOLDEN", context.temp_allocator)
-	return found && value != "" && value != "0"
+	value, _ := os.lookup_env("UPDATE_GOLDEN", context.temp_allocator)
+	return golden_parse_update(value)
+}
+
+golden_parse_update :: proc(value: string) -> bool {
+	return value == "1"
+}
+
+@(test)
+test_golden_update_requires_one :: proc(t: ^testing.T) {
+	testing.expect(t, golden_parse_update("1"))
+	for value in ([?]string{"", "0", "false", "off", "true", "yes", "2", "01", " 1", "1 "}) {
+		testing.expectf(t, !golden_parse_update(value), "UPDATE_GOLDEN=%q must not rewrite snapshots", value)
+	}
 }
 
 // Binary PPM (P6), the alpha channel dropped.
