@@ -19,7 +19,7 @@ Odin bindings for [RmlUi](https://github.com/mikke89/RmlUi), the C++ HTML/CSS us
 | `backends/metal/` | macOS Metal backend: an offscreen RGBA-readback or CAMetalLayer-backed target, and a `Render_Interface` that draws filled geometry with premultiplied-alpha blending, honouring scissor regions, clip masks (stencil, for `border-radius` clipping) and transforms, and draws textured geometry (PNG images via `<img>` and `decorator: image(...)`, or `generate_texture`) with linear filtering. Pair it with `backends/coretext/` for text on macOS. Layers, filters and shaders are not implemented yet. See [target](backends/metal/target.odin) and [renderer](backends/metal/renderer.odin) contracts. |
 | `backends/coretext/` | macOS CoreText font engine (a `Font_Engine_Interface`): loads fonts from files and memory without registering them system-wide, resolves faces by family, style and weight (read from the font's OS/2 weight class when not given), and reports fractional metrics and kerned string widths in whole pixels. Font paths are plain filesystem paths read directly, not through a custom `File_Interface`; load fonts with `rml.load_font_face_memory` when an app serves assets through its own file interface. Faces loaded as fallback faces are recorded but not used: glyphs a face lacks come from CoreText's own system font cascade, the same way they are measured. `generate_string` draws text through the render interface using a glyph atlas. See [font_engine](backends/coretext/font_engine.odin) and [glyph_atlas](backends/coretext/glyph_atlas.odin) for the engine and atlas contracts. |
 | `examples/minimal/` | Loads a document, clicks a button through an event listener, renders to a PPM image. |
-| `tests/` | The test suite (`odin test`), headless. |
+| `tests/` | The test suite. See [Testing](#testing) for coverage and commands. |
 | `tests/golden/` | PPM reference snapshots for the shared rendering documents in `tests/golden_test.odin`. See [Testing](#testing) for comparisons and regeneration. |
 | `tests/fonts/` | `RmlTestSans-Regular.ttf`, a 1.4 KB font generated for the CoreText tests (CC0, public domain): boxy glyphs with exact metrics, advances and one kerning pair. |
 | `vendor/RmlUi/` | RmlUi 6.3 (git submodule). |
@@ -190,9 +190,9 @@ and run the tests.
 
 ## Testing
 
-`make test` runs the suite with `odin test`. It is fully headless: the tests drive RmlUi through the software
+`make test` runs the unit suite with `odin test`: the tests drive RmlUi through the software
 renderer and the box font, and assert on layout, events and rendered pixels. Odin's tracking allocator checks every
-test for leaks. Tests run on one thread (`-define:ODIN_TEST_THREADS=1`) because RmlUi keeps global state. The
+unit test for leaks. Unit tests run with one worker (`-define:ODIN_TEST_THREADS=1`) because RmlUi keeps global state. The
 FreeType font engine has its own test, which runs with `make test FREETYPE=1`.
 On macOS, offscreen Metal tests check every pixel after clearing a target and after drawing an opaque rectangle,
 sample pixels around translucent overlaps, check scissor, clip mask and transform results at exact pixels, check
@@ -203,6 +203,10 @@ unit tests load, measure and draw the font in `tests/fonts/` (atlas pixels, quad
 rendered into a capturing render interface, all without a GPU). Additional CoreText/Metal document tests check
 final rendered pixels and atlas updates on the GPU. Other platforms skip Metal and CoreText coverage
 without importing those backends.
+
+On macOS, `make test` also runs `tests/metal_view/` with `odin run`, keeping the AppKit view lifecycle on the
+process main thread. It checks Metal backing-layer placement for a view offset within its parent without opening
+a window, and skips with a message when no Metal device is available.
 
 Golden image tests render shared text-free documents (rectangles and borders, rounded corners, scissor and stencil
 clipping, transforms and images) and compare them with the snapshots in `tests/golden/`. Text is excluded because
