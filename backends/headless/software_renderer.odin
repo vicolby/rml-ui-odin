@@ -4,7 +4,7 @@ font engine. They need no window, GPU or font files, so documents can be laid ou
 rendered and checked pixel by pixel in tests and CI.
 
 They are deliberately small: the renderer fills triangles with nearest-neighbour texture
-sampling and scissoring, and ignores transforms, clip masks, layers, filters and shaders.
+sampling, scissoring and transforms, and ignores clip masks, layers, filters and shaders.
 */
 package headless
 
@@ -28,6 +28,9 @@ Software_Renderer :: struct {
 	next_handle:     uintptr,
 	scissor_enabled: bool,
 	scissor:         rml.Rectanglei,
+	// The matrix from set_transform, applied to translated vertex positions.
+	transform:       rml.Matrix4f,
+	has_transform:   bool,
 }
 
 Geometry :: struct {
@@ -57,6 +60,7 @@ software_renderer_init :: proc(r: ^Software_Renderer, width, height: int, alloca
 	r.release_texture = release_texture
 	r.enable_scissor_region = enable_scissor_region
 	r.set_scissor_region = set_scissor_region
+	r.set_transform = set_transform
 	return nil
 }
 
@@ -184,6 +188,13 @@ set_scissor_region :: proc(user_data: rawptr, region: rml.Rectanglei) {
 }
 
 @(private)
+set_transform :: proc(user_data: rawptr, transform: ^rml.Matrix4f) {
+	r := (^Software_Renderer)(user_data)
+	r.has_transform = transform != nil
+	r.transform = transform^ if transform != nil else {}
+}
+
+@(private)
 render_geometry :: proc(user_data: rawptr, geometry: rml.Compiled_Geometry_Handle, translation: rml.Vector2f, texture: rml.Texture_Handle) {
 	r := (^Software_Renderer)(user_data)
 	g, ok := r.geometries[geometry]
@@ -204,6 +215,10 @@ render_geometry :: proc(user_data: rawptr, geometry: rml.Compiled_Geometry_Handl
 		v := [3]rml.Vertex{g.vertices[g.indices[i]], g.vertices[g.indices[i + 1]], g.vertices[g.indices[i + 2]]}
 		for &vertex in v {
 			vertex.position += translation
+			if r.has_transform {
+				q := r.transform * [4]f32{vertex.position.x, vertex.position.y, 0, 1}
+				vertex.position = {q.x, q.y} / q.w
+			}
 		}
 		rasterize_triangle(r, v, tex if has_texture else {}, has_texture, clip_min, clip_max)
 	}
