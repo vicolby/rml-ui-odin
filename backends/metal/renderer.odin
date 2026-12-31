@@ -242,7 +242,7 @@ renderer_begin_frame :: proc(r: ^Renderer, rgba: [4]f64) -> Error {
 	texture := t.texture
 	drawable: ^CA.MetalDrawable
 	if t.layer != nil {
-		t.layer->setFrame(t.view->bounds())
+		target_place_layer(t)
 		drawable = t.layer->nextDrawable()
 		if drawable == nil {
 			return .No_Drawable
