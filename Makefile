@@ -2,7 +2,7 @@
 # package in rmlui/ links against, then builds and tests the Odin code.
 #
 #   make              build rmlui/lib/librmlui_odin.a
-#   make test         run the Odin test suite (headless)
+#   make test         run the test suite (see README.md)
 #   make example      build examples/minimal
 #   make run-example  build and run examples/minimal (headless)
 #   make check        type-check platform-supported Odin packages (see README.md)
