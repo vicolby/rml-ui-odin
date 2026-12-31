@@ -37,6 +37,7 @@ foreign lib {
 
 	// Whether the library was built with RmlUi's FreeType font engine.
 	has_freetype_font_engine :: proc() -> bool ---
+	log_message :: proc(type: Log_Type, message: string) ---
 
 	get_context :: proc(name: string) -> ^Context ---
 	get_context_by_index :: proc(index: c.int) -> ^Context ---
@@ -305,7 +306,7 @@ foreign lib {
 	rml_dictionary_get_string :: proc(dict: ^Dictionary, key: string, sink: String_Sink, user: rawptr) -> bool ---
 
 	rml_texture_source_create :: proc(callback: proc "c" (user: rawptr, texture: ^Callback_Texture) -> bool, user: rawptr) -> ^C_Texture_Source ---
-	rml_texture_source_release_textures :: proc(source: ^C_Texture_Source) ---
+	rml_texture_source_release_textures :: proc(source: ^C_Texture_Source, render_manager: ^Render_Manager, meshes: ^Mesh_List) ---
 	rml_texture_source_destroy :: proc(source: ^C_Texture_Source) ---
 	rml_mesh_list_add :: proc(list: ^Mesh_List, render_manager: ^Render_Manager, source: ^C_Texture_Source, vertices: []Vertex, indices: []c.int) ---
 }

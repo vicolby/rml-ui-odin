@@ -209,6 +209,7 @@ void rml_shutdown(void);
 void rml_get_version(rml_string_sink sink, void* user);
 /* Whether the RmlUi build includes the FreeType font engine. */
 bool rml_has_freetype_font_engine(void);
+void rml_log_message(int type, rml_string message);
 
 /* render_iface may be NULL to use the one from rml_set_render_interface(). */
 rml_context* rml_create_context(rml_string name, rml_vector2i dimensions, const rml_render_interface* render_iface);
@@ -428,10 +429,9 @@ typedef bool (*rml_texture_callback)(void* user, rml_callback_texture* texture);
 
 /* A texture generated on demand, for example a glyph atlas. */
 rml_texture_source* rml_texture_source_create(rml_texture_callback callback, void* user);
-/* Releases the textures generated so far; they are generated again when next used. A font engine must call this (or
- * destroy the source) from its shutdown callback at the latest, because RmlUi requires every render resource to be
- * released before Rml::Shutdown() returns. */
-void rml_texture_source_release_textures(rml_texture_source* source);
+/* Releases generated textures. See texture_source_release_textures in rmlui/font_engine.odin
+ * for invalidation, pending-mesh refresh and shutdown requirements. */
+void rml_texture_source_release_textures(rml_texture_source* source, rml_render_manager* render_manager, rml_mesh_list* meshes);
 /* Destroy only once no geometry uses the texture, for example from the font engine's shutdown callback. */
 void rml_texture_source_destroy(rml_texture_source* source);
 /* `source` is RGBA8, premultiplied, rows top to bottom. */

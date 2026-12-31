@@ -5,6 +5,7 @@
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/CallbackTexture.h>
 #include <RmlUi/Core/FontEngineInterface.h>
+#include <RmlUi/Core/Log.h>
 #include <RmlUi/Core/Mesh.h>
 #include <RmlUi/Core/RenderManager.h>
 #include <RmlUi/Core/TextShapingContext.h>
@@ -603,11 +604,21 @@ public:
 
 	Rml::Texture GetTexture(Rml::RenderManager& render_manager) const { return source.GetTexture(render_manager); }
 
-	void ReleaseTextures()
+	void ReleaseTextures(Rml::RenderManager* render_manager, Rml::TexturedMeshList* meshes)
 	{
 		if (auto* font_engine = dynamic_cast<FontEngineAdapter*>(Rml::GetFontEngineInterface()))
 			font_engine->InvalidateGeometry();
+		Rml::CallbackTextureSource previous(std::move(source));
 		source = Rml::CallbackTextureSource(MakeFunction());
+		if (render_manager && meshes && !meshes->empty())
+		{
+			const Rml::Texture previous_texture = previous.GetTexture(*render_manager);
+			for (auto& mesh : *meshes)
+			{
+				if (mesh.texture == previous_texture)
+					mesh.texture = source.GetTexture(*render_manager);
+			}
+		}
 	}
 
 private:
@@ -720,6 +731,12 @@ bool rml_has_freetype_font_engine(void)
 #else
 	return false;
 #endif
+}
+
+void rml_log_message(int type, rml_string message)
+{
+	ListenerCallScope scope;
+	Rml::Log::Message(static_cast<Rml::Log::Type>(type), "%s", str(message).c_str());
 }
 
 rml_context* rml_create_context(rml_string name, rml_vector2i dimensions, const rml_render_interface* render_iface)
@@ -1767,10 +1784,11 @@ rml_texture_source* rml_texture_source_create(rml_texture_callback callback, voi
 	return reinterpret_cast<rml_texture_source*>(new TextureSourceAdapter(callback, user));
 }
 
-void rml_texture_source_release_textures(rml_texture_source* source)
+void rml_texture_source_release_textures(rml_texture_source* source, rml_render_manager* render_manager, rml_mesh_list* meshes)
 {
 	ListenerCallScope scope;
-	reinterpret_cast<TextureSourceAdapter*>(source)->ReleaseTextures();
+	reinterpret_cast<TextureSourceAdapter*>(source)->ReleaseTextures(reinterpret_cast<Rml::RenderManager*>(render_manager),
+		reinterpret_cast<Rml::TexturedMeshList*>(meshes));
 }
 
 void rml_texture_source_destroy(rml_texture_source* source)
