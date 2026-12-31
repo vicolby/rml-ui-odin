@@ -10,12 +10,8 @@ import "core:testing"
 import rml "../rmlui"
 import "../backends/headless"
 
-// Golden images. A few text-free documents are rendered at a fixed size by the software
-// renderer, whose output is committed under tests/golden/ as PPM snapshots. Two checks
-// use them: the software renderer must reproduce its snapshot exactly (it is
-// deterministic CPU code, so the snapshots cannot drift unnoticed, on any platform), and
-// on macOS the Metal backend must match it within the tolerance below (metal_golden_test).
-// Run with UPDATE_GOLDEN=1 to rewrite the snapshots from the software renderer.
+// Shared text-free documents and snapshot comparison helpers. See README.md#testing
+// for comparison and regeneration instructions.
 
 GOLDEN_WIDTH :: 96
 GOLDEN_HEIGHT :: 64

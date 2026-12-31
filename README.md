@@ -20,7 +20,7 @@ Odin bindings for [RmlUi](https://github.com/mikke89/RmlUi), the C++ HTML/CSS us
 | `backends/coretext/` | macOS CoreText font engine (a `Font_Engine_Interface`): loads fonts from files and memory without registering them system-wide, resolves faces by family, style and weight (read from the font's OS/2 weight class when not given), and reports fractional metrics and kerned string widths in whole pixels. Font paths are plain filesystem paths read directly, not through a custom `File_Interface`; load fonts with `rml.load_font_face_memory` when an app serves assets through its own file interface. Faces loaded as fallback faces are recorded but not used: glyphs a face lacks come from CoreText's own system font cascade, the same way they are measured. `generate_string` draws text through the render interface using a glyph atlas. See [font_engine](backends/coretext/font_engine.odin) and [glyph_atlas](backends/coretext/glyph_atlas.odin) for the engine and atlas contracts. |
 | `examples/minimal/` | Loads a document, clicks a button through an event listener, renders to a PPM image. |
 | `tests/` | The test suite (`odin test`), headless. |
-| `tests/golden/` | PPM snapshots of the software renderer's output for the text-free documents in `tests/golden_test.odin`. The software renderer must reproduce them exactly and, on macOS, the Metal backend must match them within a small tolerance. Rewrite them with `UPDATE_GOLDEN=1 make test` after an intended change to rendering. |
+| `tests/golden/` | PPM reference snapshots for the shared rendering documents in `tests/golden_test.odin`. See [Testing](#testing) for comparisons and regeneration. |
 | `tests/fonts/` | `RmlTestSans-Regular.ttf`, a 1.4 KB font generated for the CoreText tests (CC0, public domain): boxy glyphs with exact metrics, advances and one kerning pair. |
 | `vendor/RmlUi/` | RmlUi 6.3 (git submodule). |
 
@@ -204,16 +204,17 @@ rendered into a capturing render interface, all without a GPU). Additional CoreT
 final rendered pixels and atlas updates on the GPU. Other platforms skip Metal and CoreText coverage
 without importing those backends.
 
-Golden image tests render a few text-free documents (rectangles and borders, rounded corners, scissor and stencil clipping, transforms
-and images) and compare them with the snapshots in `tests/golden/`. Everywhere, the software renderer must produce
-its snapshot exactly. On macOS, Metal must match it per channel within a small tolerance, and deliberately broken
-variants of the documents must not. A failing comparison writes the two images and a difference image to
-`build/golden/` and prints their paths. After an intended rendering change, run `UPDATE_GOLDEN=1 make test` to rewrite
-the snapshots from the software renderer, then review and commit them.
+Golden image tests render shared text-free documents (rectangles and borders, rounded corners, scissor and stencil
+clipping, transforms and images) and compare them with the snapshots in `tests/golden/`. Text is excluded because
+the CoreText and fixed-metric font engines differ by design. Everywhere, the software renderer must reproduce its
+snapshot exactly. On macOS, Metal comparisons allow small per-channel differences and a small fraction of pixels
+that exceed that tolerance; see the constants and rationale in [golden_test.odin](tests/golden_test.odin).
+Deliberately broken variants of the documents must fail the comparison. A failing snapshot comparison writes the
+two images and a difference image to `build/golden/` and prints their paths.
 
 | Variable | Effect |
 | --- | --- |
-| `UPDATE_GOLDEN=1` | `make test` rewrites `tests/golden/*.ppm` from the software renderer instead of comparing with them. Other golden tests fail until the next run without it. |
+| `UPDATE_GOLDEN=1` | After an intended rendering change, run `UPDATE_GOLDEN=1 make test` to rewrite `tests/golden/*.ppm` from the software renderer instead of comparing with them. Only the exact value `1` enables rewriting. Other golden checks still run and may fail during regeneration. Review and commit the snapshots, then rerun `make test` without the variable. |
 
 CI (`.github/workflows/ci.yml`) runs `make check`, `make test`, `make run-example` and `make test DEBUG=1` on Linux and
 macOS, and `make test FREETYPE=1` on Linux.
